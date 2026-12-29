@@ -94,12 +94,21 @@ class Settings:
     update_check_url: str = DEFAULT_UPDATE_URL
     update_check_enabled: bool = True
     update_dir: Path = BASE_DIR / "data" / "updates"
+    update_proxy: str = ""
+    github_token: str = ""
     frozen: bool = False
 
     @classmethod
     def from_env(cls, base_dir: Path | None = None) -> "Settings":
-        base = (base_dir or BASE_DIR).resolve()
         frozen = is_frozen()
+        if base_dir is not None:
+            base = base_dir.resolve()
+        elif frozen:
+            # 打包版：以 exe 所在目录为基准（用户数据仍写 _data_root），避免把
+            # OpenCode 默认工作目录指向 _MEIxxxx 临时解包目录（exe 退出后即失效）。
+            base = Path(sys.executable).resolve().parent
+        else:
+            base = BASE_DIR
         resources = Path(getattr(sys, "_MEIPASS", base)).resolve() if frozen else base
         data_root = _data_root(base, frozen)
         return cls(
@@ -119,11 +128,13 @@ class Settings:
             opencode_command=os.getenv("OPENCODE_COMMAND", "opencode").strip() or "opencode",
             opencode_model=os.getenv("OPENCODE_MODEL", "").strip(),
             opencode_agent=os.getenv("OPENCODE_AGENT", "").strip(),
-            opencode_workdir=_path_from_env("OPENCODE_WORKDIR", ".", base),
+            opencode_workdir=_path_from_env("OPENCODE_WORKDIR", str(data_root) if frozen else ".", base),
             opencode_timeout_seconds=_float_env("OPENCODE_TIMEOUT_SECONDS", 120.0),
             update_check_url=(os.getenv("VELLORA_UPDATE_URL", "").strip() or DEFAULT_UPDATE_URL),
             update_check_enabled=_bool_env("VELLORA_UPDATE_CHECK", True),
             update_dir=_path_from_env("VELLORA_UPDATE_DIR", str(data_root / "updates"), base),
+            update_proxy=os.getenv("VELLORA_UPDATE_PROXY", "").strip(),
+            github_token=(os.getenv("VELLORA_GITHUB_TOKEN", "").strip() or os.getenv("GITHUB_TOKEN", "").strip()),
             frozen=frozen,
         )
 

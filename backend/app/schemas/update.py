@@ -63,6 +63,8 @@ class UpdateInfo(BaseModel):
     mode: str
     platform: str
     updates_dir: str
+    proxy_configured: bool = False
+    token_configured: bool = False
     last_check: UpdateCheckResult | None = None
     download: UpdateDownloadState
 

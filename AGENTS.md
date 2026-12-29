@@ -26,14 +26,16 @@
 3. **硬性门槛一票否决**：8 项门槛任一未通过 → `decision = reject`，总分不参与最终决策。
 4. **AI 不得编造市场数据**：搜索量、销量、认证、专利、真实退货率等未接入数据必须出现在「缺失数据和待验证项」；系统派生项（`derive_missing_data`）必须保留。
 5. **规则配置化**：权重、决策阈值、8 项门槛、最低/目标净利率放在 `rules/selection_rules.json`，通过 `RulesService` 读取（带 mtime 缓存与严格校验，坏配置启动即失败）。禁止在代码里硬编码这些数值。
-6. **密钥只允许两种来源**：环境变量，或页面「AI 设置」保存到本机 `data/ai_settings.json`（`backend/app/services/ai_settings_service.py`；已加入 `.gitignore`，写入权限 0600，接口与页面只返回掩码如 `sk-…7890`）。禁止把 API Key 写入代码、迁移、文档、数据库、日志或仓库；健康检查与接口响应只能提示缺少的变量名，绝不回显完整密钥（`GET /api/ai/settings` 不得出现明文）。保存设置后必须调用 `AIReportService.reload_providers()` 让新配置立即生效。页面保存的值优先于环境变量，留空项回落到环境变量。
+6. **密钥只允许两种来源**：环境变量，或页面「AI 设置」保存到本机 `data/ai_settings.json`（`backend/app/services/ai_settings_service.py`；已加入 `.gitignore`，写入权限 0600，接口与页面只返回掩码如 `sk-…7890`）。禁止把 API Key 写入代码、迁移、文档、数据库、日志或仓库；健康检查与接口响应只能提示缺少的变量名，绝不回显完整密钥（`GET /api/ai/settings` 不得出现明文）。保存设置后必须调用 `AIReportService.reload_providers()` 让新配置立即生效。页面保存的值优先于环境变量，留空项回落到环境变量。`POST /api/ai/models` 与 `POST /api/ai/test` 只能把 Key 放在请求头（`Authorization: Bearer`），密钥仅用于本次请求，不得写入文件、日志、数据库或任何响应/错误文案；错误提示中只允许出现变量名或字段名。
 7. **数据不可丢**：数据库变更只能以新增迁移脚本的方式进行（`backend/migrations/00N_*.sql`，由 `schema_migrations` 表跟踪），禁止删除或覆盖旧表；评分与 AI 报告只追加不覆盖。
 8. **分层**：`api`（路由/参数/响应）→ `services`（业务编排，利润与评分独立成服务）→ `repositories`（SQL）→ `models/schemas`。路由函数里不写业务规则与 SQL。
+8.1 **打包版路径安全**：`sys.frozen` 下默认工作目录 / 基准目录不得指向 `_MEIPASS` 临时解包目录（exe 退出即失效）；读取已保存的 `opencode_workdir` 若不存在必须回落到有效默认目录，避免表单保存被永久性 422 拦截。
 9. **导入导出兼容 WPS / Microsoft Excel**：保持 `.xlsx`、中文表头与数据验证可用。
 10. **版本与更新纪律**：
     - 发版必须同时改 `backend/app/version.py` 的 `VERSION` 与 `CHANGELOG.md` 对应段落（用户会在软件内更新弹窗看到这段「更新了啥」），tag 必须为 `vX.Y.Z` 且与 `VERSION` 一致；禁止只打 tag 不改版本或不写更新说明。
     - 更新下载只能使用「最近一次检查结果」里的资产链接，且只允许 https 或本机回环 http（`update_service._download_url_allowed`）；`apply` 前必须校验文件 `MZ` 头；源码/非 Windows 模式不得尝试替换文件（返回 422 与手动下载地址）。
     - 更新安装脚本必须保留执行后的诊断日志（`updates/apply_update.log`）；不要加 `DETACHED_PROCESS`，启动新 exe 前必须清理 `_PYI_*` 环境变量（详见 `docs/architecture.md` 4.5 的踩坑说明）。
+    - 更新检查失败要区分并说明原因（404 仓库/私有/未发布 Release、403/429 限流或私有、网络不可达附原因、超时）；`VELLORA_UPDATE_PROXY` 与 `VELLORA_GITHUB_TOKEN`/`GITHUB_TOKEN` 属于敏感配置，只允许用于请求，`/api/update/info` 只能返回 `proxy_configured`/`token_configured` 布尔值，禁止回显 Token 值。
     - 压缩包/安装包、AI Key、`data/` 运行期数据一律不能提交进仓库。
 
 ## 关键口径速查
@@ -53,7 +55,7 @@ run.py                      启动器（源码与打包共用）：自动开浏�
 backend/app/api/            路由（meta / products / reports / import_export / update）与统一异常响应
 backend/app/services/       rules / profit / scoring / product / ai_report / ai_settings / update / import / export
 backend/app/repositories/   products / scores / reports / import_batches 的 SQLite 读写
-backend/app/ai/             base(接口) / prompting(上下文与覆盖) / parsing / renderer / mock / openai / opencode
+backend/app/ai/             base(接口) / prompting(上下文与覆盖) / parsing / renderer / probe(模型列表·连通性探测) / mock / openai / opencode
 backend/app/schemas/        Pydantic 校验（product / ai / update；中文错误翻译入口在 main.py）
 backend/app/version.py      应用名、版本号、GitHub 仓库与默认更新源
 backend/app/static/         index.html / styles.css / app.js（无构建）/ favicon.png / brand/ / icons/ / manifest.webmanifest / sw.js
@@ -78,10 +80,10 @@ data/                       products.db、ai_settings.json（本机 AI 配置，
 | 修改评分或决策 | `services/scoring_service.py` + `tests/test_scoring.py` |
 | 新增/调整导入列 | `services/import_service.py`（`IMPORT_FIELDS`）→ `services/export_service.py`（模板/汇总/评分卡）→ `tests/test_import_export.py` |
 | 新增 AI Provider | 在 `backend/app/ai/` 实现 `AIProvider` 并在 `AIReportService._register_default_providers` 注册；不得绕过 `compose_structured` |
-| 调整 AI 接入 / 设置页 | `services/ai_settings_service.py`、`api/routes_reports.py`（`/api/ai/settings`）、`schemas/ai.py`、`static/app.js::renderAISettings`、`tests/test_ai_settings.py` |
+| 调整 AI 接入 / 设置页 | `services/ai_settings_service.py`、`ai/probe.py`（模型列表 / 对话探测 / OpenCode 探测）、`ai/openai_provider.py`、`api/routes_reports.py`（`/api/ai/settings`、`/api/ai/models`、`/api/ai/test`）、`schemas/ai.py`、`static/app.js::renderAISettings`、`tests/test_ai_settings.py`、`tests/test_ai_probe.py` |
 | 调整提示词或报告章节 | `backend/app/ai/prompting.py` / `renderer.py`，同步更新 `PROMPT_VERSION` 与测试 |
 | 页面交互 | `backend/app/static/app.js`（对应 `render*` 函数）与 `styles.css` |
-| 应用内更新 | `services/update_service.py`、`api/routes_update.py`、`schemas/update.py`、`static/app.js` 的「软件更新」区块、`tests/test_update.py` |
+| 应用内更新 | `services/update_service.py`（含代理 / Token / 错误诊断）、`api/routes_update.py`、`schemas/update.py`、`static/app.js` 的「软件更新」区块、`tests/test_update.py` |
 | 发版 / 打包 | `backend/app/version.py`、`CHANGELOG.md`、`scripts/release_notes.py`、`scripts/build_exe.py`、`.github/workflows/release.yml`、`docs/release.md` |
 | 移动端 / PWA | `static/manifest.webmanifest`、`static/sw.js`、`static/icons/`、`index.html` 的 PWA 元数据、`mobile/`、`.github/workflows/mobile.yml` |
 | 品牌素材 | `brand/vellora-logo-source.jpg` → `scripts/build_brand_assets.py`（生成 `static/brand`、`favicon.png`、`static/icons/*`、`docs/assets`），不要手改生成物 |
@@ -106,7 +108,9 @@ data/                       products.db、ai_settings.json（本机 AI 配置，
 - [ ] AI 报告包含 9 个章节，结论/门槛/评分/利润与系统计算一致，缺失项标为待验证
 - [ ] AI 调用失败时写入 failed 报告，产品与评分不受影响，可重试
 - [ ] 「AI 设置」保存后引擎立即生效；密钥只显示掩码、不进页面源码/日志；清除密钥与删除本机设置行为正确
-- [ ] 应用内更新：检查/缓存/错误提示、更新说明与资产展示、跳过版本、下载进度与完整性、源码模式拒绝一键安装、打包版覆盖重启后数据保留
+- [ ] 模型列表 / 测试连接：401、404、403 地区限制、429、超时均返回中文原因且不回显 Key；`/api/ai/test` 用极小对话验证模型可调用
+- [ ] 打包版路径：默认工作目录不在 `_MEIxxxx` 临时目录；失效的已保存工作目录自动回落且可再次保存
+- [ ] 应用内更新：检查/缓存/错误提示（404 / 限流 / 网络原因分开）、更新说明与资产展示、跳过版本、下载进度与完整性、源码模式拒绝一键安装、打包版覆盖重启后数据保留；`VELLORA_UPDATE_PROXY` / `VELLORA_GITHUB_TOKEN` 生效且不泄漏 Token
 - [ ] 发版：`version.py`、`CHANGELOG.md`、tag、`scripts/release_notes.py` 输出与 Release 正文一致；`.github/workflows` YAML 合法
 - [ ] 手机端：`/manifest.webmanifest`、`/sw.js`、`/static/icons/*` 可访问；`--lan` 启动后 `/api/system/info` 返回局域网地址
 - [ ] 导出的 Excel 可被 openpyxl / WPS / Excel 打开

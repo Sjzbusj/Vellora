@@ -955,9 +955,15 @@
     const list = providers || [];
     if (!list.length) return '未读取到 AI 引擎配置。';
     const p = list.find((x) => x.name === selectedName);
-    if (!p) return '请选择一个可用的 AI 引擎。';
+    if (!p) return '请选择一个可用的 AI 引擎。 <a class="link-arrow" href="#/ai-settings" style="font-size:inherit">去配置 AI 引擎 ' + icon('arrowRight', 12) + '</a>';
     const settingsLink = ' <a class="link-arrow" href="#/ai-settings" style="font-size:inherit">去配置 AI 引擎 ' + icon('arrowRight', 12) + '</a>';
-    if (p.available) return `<span class="text-success" style="font-weight:600">${esc(p.label)} 可用</span> · ${esc(p.message)}${p.name === 'mock' ? settingsLink : ''}`;
+    if (p.available) {
+      const def = list.find((x) => x.is_default);
+      const fallback = def && !def.available && selectedName !== def.name
+        ? ` <span class="text-warning">（默认引擎「${esc(def.label)}」当前不可用，已临时使用可用引擎）</span>`
+        : '';
+      return `<span class="text-success" style="font-weight:600">${esc(p.label)} 可用</span> · ${esc(p.message)}${fallback}${p.name === 'mock' ? settingsLink : ''}`;
+    }
     return `<span class="text-danger" style="font-weight:600">${esc(p.label)} 不可用</span> · ${esc(p.message)}${settingsLink}`;
   }
 
@@ -1014,9 +1020,12 @@
     const providers = ds.providers || [];
     const available = providers.filter((p) => p.available);
     const selectedSuccess = !!(ds.selectedReport && ds.selectedReport.status === 'success');
-    const options = providers.map((p) => `<option value="${esc(p.name)}" ${p.name === ds.selectedProvider ? 'selected' : ''} ${p.available ? '' : 'disabled'}>${esc(p.label)}${p.available ? '' : '（未配置）'}</option>`).join('');
+    const selectedProvider = providers.find((p) => p.name === ds.selectedProvider) || null;
+    const selectedReady = !!(selectedProvider && selectedProvider.available);
+    const modelSuffix = (p) => (p.name !== 'mock' && p.model && p.model !== '未配置模型' && p.model !== 'OpenCode 默认模型' ? ` · ${p.model}` : '');
+    const options = providers.map((p) => `<option value="${esc(p.name)}" ${p.name === ds.selectedProvider ? 'selected' : ''} ${p.available ? '' : 'disabled'}>${esc(p.label + modelSuffix(p))}${p.available ? '' : '（未配置）'}</option>`).join('');
     const disabledSel = (ds.generating || !available.length) ? 'disabled' : '';
-    const generateDisabled = (!ds.selectedProvider || !available.length || ds.generating) ? 'disabled' : '';
+    const generateDisabled = (!selectedReady || ds.generating) ? 'disabled' : '';
     const generateLabel = ds.generating ? '<span class="spinner light"></span>正在生成…' : `${icon('sparkles', 15)}${selectedSuccess ? '重新生成报告' : '生成选品报告'}`;
     const empty = reports.length === 0 && !ds.generating;
     return `<div class="card ai-section" id="reports-section">
@@ -1375,7 +1384,8 @@
     view.onchange = (e) => {
       if (e.target.id === 'report-provider-select' && state.detail) {
         state.detail.selectedProvider = e.target.value;
-        updateProviderHint();
+        // 重新渲染报告区：切换引擎后按钮可用状态、提示与选项标题一起更新
+        refreshReportsSection();
       }
     };
   }
@@ -1916,6 +1926,12 @@
     { code: 'openai_compatible', label: 'OpenAI 兼容接口' },
     { code: 'opencode', label: 'OpenCode CLI' }
   ];
+  const BASE_URL_PRESETS = [
+    { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1' },
+    { label: 'DeepSeek', url: 'https://api.deepseek.com/v1' },
+    { label: 'OpenAI', url: 'https://api.openai.com/v1' },
+    { label: '通义千问', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }
+  ];
 
   function keyStateHtml(o) {
     if (!o.api_key_set) return '尚未配置 API Key';
@@ -1957,7 +1973,14 @@
     const engines = data.engines || [];
     const detected = (data.detected && data.detected.opencode_command) || '';
     const providerLabelOf = (name) => { const hit = engines.find((e) => e.name === name); return hit ? hit.label : (PROVIDER_FALLBACK_LABELS[name] || name); };
-    const providerOptions = AI_PROVIDER_OPTIONS.map((p) => `<option value="${p.code}" ${p.code === data.provider ? 'selected' : ''}>${esc(providerLabelOf(p.code))}</option>`).join('');
+    const providerOptions = AI_PROVIDER_OPTIONS.map((p) => {
+      const hit = engines.find((e) => e.name === p.code);
+      const suffix = hit && !hit.available ? ' · 未配置' : '';
+      return `<option value="${p.code}" ${p.code === data.provider ? 'selected' : ''}>${esc(providerLabelOf(p.code) + suffix)}</option>`;
+    }).join('');
+    const modelPlaceholder = /openrouter\.ai/i.test(o.base_url || '')
+      ? '例如 openai/gpt-4o-mini 或 deepseek/deepseek-chat'
+      : '例如 deepseek-chat / gpt-4o-mini / qwen-plus';
 
     const head = pageHead({
       eyebrow: 'AI ENGINE',
@@ -1988,16 +2011,30 @@
           <section class="form-section">
             <div class="form-section-head"><span class="sec-index">01</span><div><div class="sec-title">默认引擎</div><div class="sec-desc">生成报告时默认使用该引擎；每个产品的报告区域仍可临时切换其他已配置的引擎。</div></div></div>
             <div class="form-grid cols-2">
-              <div class="field"><label class="field-label" for="ai-provider">默认 AI 引擎</label><select id="ai-provider" name="provider" class="select">${providerOptions}</select><div class="field-hint">保存后侧边栏「AI 分析引擎」与详情页默认选项会同步切换；未配置好的引擎仍可选但无法生成报告。</div></div>
+              <div class="field span-2"><label class="field-label" for="ai-provider">默认 AI 引擎</label><select id="ai-provider" name="provider" class="select">${providerOptions}</select><div class="field-hint" id="ai-provider-hint"></div></div>
             </div>
           </section>
 
           <section class="form-section">
-            <div class="form-section-head"><span class="sec-index">02</span><div><div class="sec-title">OpenAI 兼容接口</div><div class="sec-desc">适用于 DeepSeek、Kimi、通义千问、OpenAI 等任意提供 <code>/chat/completions</code> 的服务。</div></div></div>
+            <div class="form-section-head"><span class="sec-index">02</span><div><div class="sec-title">OpenAI 兼容接口</div><div class="sec-desc">适用于 OpenRouter、DeepSeek、Kimi、通义千问、OpenAI 等任意提供 <code>/chat/completions</code> 的服务。</div></div></div>
             <div class="form-grid cols-2">
-              <div class="field"><label class="field-label" for="ai-base-url">接口地址（AI_BASE_URL）</label><input id="ai-base-url" name="base_url" class="input" type="url" placeholder="https://api.deepseek.com/v1" value="${esc(o.base_url || '')}" autocomplete="off" maxlength="500"><div class="field-hint">一般为服务商文档里的 base URL（常以 <code>/v1</code> 结尾）；实际请求 <code>{地址}/chat/completions</code></div></div>
-              <div class="field"><label class="field-label" for="ai-model">模型名称（AI_MODEL）</label><input id="ai-model" name="model" class="input" placeholder="例如 deepseek-chat / gpt-4o-mini / qwen-plus" value="${esc(o.model || '')}" autocomplete="off" maxlength="200"></div>
+              <div class="field"><label class="field-label" for="ai-base-url">接口地址（AI_BASE_URL）</label><input id="ai-base-url" name="base_url" class="input" type="url" placeholder="https://openrouter.ai/api/v1" value="${esc(o.base_url || '')}" autocomplete="off" maxlength="500">
+                <div class="preset-chips">${BASE_URL_PRESETS.map((x) => `<button type="button" class="preset-chip" data-action="fill-preset" data-url="${esc(x.url)}">${esc(x.label)}</button>`).join('')}</div>
+                <div class="field-hint">点上方快捷按钮可填入常用地址；实际请求 <code>{地址}/chat/completions</code> 与 <code>{地址}/models</code></div></div>
               <div class="field"><label class="field-label" for="ai-api-key">API Key${o.api_key_set ? '（已保存）' : ''}</label><input id="ai-api-key" name="api_key" class="input" type="password" value="" placeholder="${o.api_key_set ? '留空表示不修改已保存的 Key' : '粘贴你的 API Key'}" autocomplete="new-password" maxlength="500"><div class="field-hint" id="ai-key-hint">${keyStateHtml(o)}</div></div>
+              <div class="field span-2"><label class="field-label" for="ai-model">模型名称（AI_MODEL） <span class="req">*</span></label>
+                <div class="model-row">
+                  <input id="ai-model" name="model" class="input" list="ai-model-datalist" placeholder="${esc(modelPlaceholder)}" value="${esc(o.model || '')}" autocomplete="off" maxlength="200">
+                  <button type="button" class="btn btn-sm" id="ai-model-fetch">${icon('refresh', 14)}获取模型列表</button>
+                </div>
+                <datalist id="ai-model-datalist"></datalist>
+                <div class="model-picker" id="ai-model-picker" hidden>
+                  <input id="ai-model-filter" class="input" type="search" placeholder="输入关键词筛选模型：gpt / claude / deepseek / free …" autocomplete="off">
+                  <select id="ai-model-select" class="select model-select" size="6" aria-label="可用模型列表"></select>
+                  <div class="model-picker-foot"><span id="ai-model-count" class="model-count"></span><button type="button" class="btn btn-sm btn-ghost" data-action="close-model-picker">收起列表</button></div>
+                </div>
+                <div class="field-hint" id="ai-model-hint">点「获取模型列表」可拉取接口支持的模型并筛选点选；也可以直接手动填写模型 ID（OpenRouter 需带厂商前缀，如 <code>openai/gpt-4o-mini</code>）。</div>
+              </div>
               <div class="field"><label class="field-label" for="ai-timeout">请求超时（秒）</label><input id="ai-timeout" name="timeout_seconds" class="input" type="number" min="5" max="900" step="1" value="${esc(o.timeout_seconds)}"><div class="field-hint">5–900 秒；真实模型通常 10–60 秒返回</div></div>
               ${clearKeyCard}
             </div>
@@ -2016,9 +2053,11 @@
         </form>
         <div class="settings-actions">
           <button type="submit" form="ai-settings-form" id="ai-settings-save" class="btn btn-primary">${icon('check', 16)}保存并生效</button>
-          <span class="settings-save-note">${data.settings_file_exists ? '已存在本机配置文件；保存会覆盖本次填写的项，留空的 API Key 保持原值。' : '尚未创建本机配置文件；保存后写入 data/ai_settings.json。'}</span>
+          <button type="button" id="ai-test-btn" class="btn">${icon('shield', 15)}测试连接</button>
+          <span class="settings-save-note">${data.settings_file_exists ? '已存在本机配置文件；保存会覆盖本次填写的项，留空的 API Key 保持原值。' : '尚未创建本机配置文件；保存后写入 ai_settings.json。'}</span>
           ${data.settings_file_exists ? `<button type="button" class="btn btn-danger" data-action="reset-ai-settings">${icon('trash', 15)}清除本机设置</button>` : ''}
         </div>
+        <div id="ai-test-result" class="ai-test-result" hidden></div>
       </div>
     </div>`;
 
@@ -2027,36 +2066,230 @@
     const form = document.getElementById('ai-settings-form');
     const errorBox = document.getElementById('ai-settings-error');
     const saveBtn = document.getElementById('ai-settings-save');
+    const testBtn = document.getElementById('ai-test-btn');
+    const testBox = document.getElementById('ai-test-result');
     const keyInput = document.getElementById('ai-api-key');
+    const baseUrlInput = document.getElementById('ai-base-url');
+    const modelInput = document.getElementById('ai-model');
+    const modelHint = document.getElementById('ai-model-hint');
+    const modelPicker = document.getElementById('ai-model-picker');
+    const modelFilter = document.getElementById('ai-model-filter');
+    const modelSelect = document.getElementById('ai-model-select');
+    const modelCount = document.getElementById('ai-model-count');
+    const modelFetchBtn = document.getElementById('ai-model-fetch');
+    const modelDatalist = document.getElementById('ai-model-datalist');
+    const providerSelect = document.getElementById('ai-provider');
+    const providerHintEl = document.getElementById('ai-provider-hint');
     const clearBox = form.querySelector('[name="clear_api_key"]');
+    const engineByName = (name) => (engines || []).find((x) => x.name === name) || null;
+    let fetchedModels = [];
+    const stillHere = () => document.body.contains(form);
+
+    const currentOpenAI = () => ({
+      base_url: baseUrlInput ? baseUrlInput.value.trim() : '',
+      model: modelInput ? modelInput.value.trim() : '',
+      api_key: keyInput ? String(keyInput.value || '') : '',
+      clear_api_key: !!(clearBox && clearBox.checked),
+      timeout_seconds: Number((form.querySelector('[name="timeout_seconds"]') || {}).value || 90) || 90
+    });
+    const currentOpenCode = () => ({
+      command: String((form.querySelector('[name="oc_command"]') || {}).value || '').trim(),
+      model: String((form.querySelector('[name="oc_model"]') || {}).value || '').trim(),
+      agent: String((form.querySelector('[name="oc_agent"]') || {}).value || '').trim(),
+      workdir: String((form.querySelector('[name="oc_workdir"]') || {}).value || '').trim(),
+      timeout_seconds: Number((form.querySelector('[name="oc_timeout_seconds"]') || {}).value || 120) || 120
+    });
+    const hasSavedKey = () => !!o.api_key_set && !(clearBox && clearBox.checked);
+
+    function refreshProviderHint() {
+      if (!providerHintEl || !providerSelect) return;
+      const name = providerSelect.value;
+      const eng = engineByName(name);
+      let text = '';
+      let cls = 'text-danger';
+      if (name === 'mock') {
+        text = 'Mock 离线报告无需联网与密钥，始终可用。';
+        cls = 'text-success';
+      } else if (eng && eng.available) {
+        text = `当前已配置可用：${eng.message || ''}（修改下面配置后需点击「保存并生效」才会更新）。`;
+        cls = 'text-success';
+      } else {
+        const missing = [];
+        if (name === 'openai_compatible') {
+          if (!currentOpenAI().base_url) missing.push('接口地址');
+          if (!currentOpenAI().model) missing.push('模型名称（可点「获取模型列表」后选择）');
+          if (!hasSavedKey() && !currentOpenAI().api_key) missing.push('API Key');
+        } else if (name === 'opencode') {
+          if (!currentOpenCode().command && !detected) missing.push('OpenCode 可执行文件路径');
+        }
+        const base = eng ? eng.message : '尚未配置';
+        text = `当前不可用：${base}` + (missing.length ? ` 请先补全：${missing.join('、')}；或把默认引擎改回「Mock 离线报告」。` : '');
+      }
+      providerHintEl.innerHTML = `<span class="${cls}" style="font-weight:600">${esc(text)}</span>`;
+    }
+
+    function modelOptionText(m) {
+      let price = '';
+      if (m.prompt_usd_per_m !== '' && m.prompt_usd_per_m != null) {
+        price = String(m.prompt_usd_per_m) === '0'
+          ? ' · 免费'
+          : ` · $${m.prompt_usd_per_m}/$${m.completion_usd_per_m || '?'} 每百万 tokens`;
+      }
+      return `${m.id}${price}`;
+    }
+    function renderModelOptions(filter) {
+      if (!modelSelect) return;
+      const q = String(filter || '').trim().toLowerCase();
+      const matched = fetchedModels.filter((m) => !q || m.id.toLowerCase().includes(q) || String(m.name || '').toLowerCase().includes(q));
+      const shown = matched.slice(0, 300);
+      modelSelect.innerHTML = shown.length
+        ? shown.map((m) => `<option value="${esc(m.id)}">${esc(modelOptionText(m))}</option>`).join('')
+        : '<option value="" disabled>没有匹配的模型</option>';
+      if (modelCount) {
+        modelCount.textContent = q
+          ? `匹配 ${matched.length} / 共 ${fetchedModels.length} 个模型`
+          : `共 ${fetchedModels.length} 个模型${matched.length > shown.length ? `（显示前 ${shown.length} 个，输入关键词可继续筛选）` : ''}`;
+      }
+      const current = modelInput ? modelInput.value.trim() : '';
+      if (current && shown.some((m) => m.id === current)) modelSelect.value = current;
+    }
+    function pickSuggestedModel(list, baseUrl) {
+      const ids = new Set(list.map((m) => m.id));
+      const url = String(baseUrl || '').toLowerCase();
+      const prefs = [];
+      if (url.includes('openrouter')) prefs.push('deepseek/deepseek-chat', 'openai/gpt-4o-mini', 'mistralai/mistral-small-3.2-24b-instruct', 'meta-llama/llama-3.3-70b-instruct', 'qwen/qwen-plus');
+      if (url.includes('deepseek')) prefs.push('deepseek-chat', 'deepseek-reasoner');
+      if (url.includes('openai.com')) prefs.push('gpt-4o-mini', 'gpt-4.1-mini');
+      if (url.includes('dashscope')) prefs.push('qwen-plus', 'qwen-turbo');
+      for (const pid of prefs) if (ids.has(pid)) return pid;
+      const plain = list.find((m) => !/embed|tts|whisper|image|audio|moderation|guard/i.test(m.id));
+      return plain ? plain.id : (list[0] ? list[0].id : '');
+    }
+    function showModelHint(html, isError) {
+      if (!modelHint) return;
+      modelHint.innerHTML = isError ? `<span class="text-danger">${esc(html)}</span>` : html;
+    }
+
+    async function loadModels(auto) {
+      if (!baseUrlInput || !modelFetchBtn) return;
+      const base = baseUrlInput.value.trim();
+      if (!base) {
+        showModelHint('请先填写接口地址，再获取模型列表。', true);
+        return;
+      }
+      const original = modelFetchBtn.innerHTML;
+      modelFetchBtn.disabled = true;
+      modelFetchBtn.innerHTML = '<span class="spinner"></span>获取中…';
+      try {
+        const res = await api('/api/ai/models', { method: 'POST', body: { base_url: base, api_key: currentOpenAI().api_key } });
+        if (!stillHere()) return;
+        fetchedModels = res.models || [];
+        if (modelDatalist) modelDatalist.innerHTML = fetchedModels.slice(0, 200).map((m) => `<option value="${esc(m.id)}"></option>`).join('');
+        if (modelPicker) modelPicker.hidden = false;
+        renderModelOptions(modelFilter ? modelFilter.value : '');
+        let note = `已从 <code>${esc(res.base_url)}</code> 获取 ${res.count} 个模型；在下方输入关键词筛选后点选即可。`;
+        if (modelInput && !modelInput.value.trim()) {
+          const suggested = pickSuggestedModel(fetchedModels, base);
+          if (suggested) {
+            modelInput.value = suggested;
+            note += ` 已预填推荐模型「<code>${esc(suggested)}</code>」，可自行更改。`;
+          }
+        }
+        showModelHint(note, false);
+        errorBox.hidden = true;
+        refreshProviderHint();
+      } catch (err) {
+        if (!stillHere()) return;
+        showModelHint(`${err.message || '获取模型列表失败'} 也可以手动填写模型名称，或点「测试连接」查看具体原因。`, true);
+        if (!auto) toast(err.message || '获取模型列表失败', 'error', 5200);
+      } finally {
+        modelFetchBtn.disabled = false;
+        modelFetchBtn.innerHTML = original;
+      }
+    }
+
+    function showTestResult(ok, html) {
+      if (!testBox) return;
+      testBox.className = `ai-test-result ${ok ? 'ok' : 'fail'}`;
+      testBox.hidden = false;
+      testBox.innerHTML = html;
+      testBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+
+    async function runConnectionTest() {
+      if (!testBtn || !testBox) return;
+      const original = testBtn.innerHTML;
+      testBtn.disabled = true;
+      testBtn.innerHTML = '<span class="spinner"></span>测试中…';
+      testBox.hidden = true;
+      try {
+        const res = await api('/api/ai/test', { method: 'POST', body: { provider: providerSelect ? providerSelect.value : 'mock', openai: currentOpenAI(), opencode: currentOpenCode() } });
+        if (!stillHere()) return;
+        const ms = res.latency_ms ? ` · 耗时 ${res.latency_ms} ms` : '';
+        showTestResult(res.ok,
+          `<div class="ai-test-title">${icon(res.ok ? 'checkCircle' : 'alertTriangle', 16)} ${res.ok ? '连接测试通过' : '连接测试未通过'}${esc(ms)}</div>` +
+          `<div class="ai-test-msg">${esc(res.message || '')}</div>` +
+          `<div class="ai-test-note">未保存任何修改；确认无误后点「保存并生效」。</div>`);
+        toast(res.ok ? '连接测试通过' : '连接测试未通过，请查看原因', res.ok ? 'success' : 'error', 4600);
+        if (res.ok && providerSelect && providerSelect.value === 'openai_compatible' && res.models_count && !fetchedModels.length) loadModels(true);
+        refreshProviderHint();
+      } catch (err) {
+        if (!stillHere()) return;
+        showTestResult(false,
+          `<div class="ai-test-title">${icon('alertTriangle', 16)} 连接测试失败</div>` +
+          `<div class="ai-test-msg">${esc(err.message || '测试失败，请稍后重试')}</div>`);
+      } finally {
+        testBtn.disabled = false;
+        testBtn.innerHTML = original;
+      }
+    }
+
     if (clearBox && keyInput) {
       clearBox.addEventListener('change', () => {
         keyInput.disabled = clearBox.checked;
         keyInput.placeholder = clearBox.checked ? '保存后将清除已保存的 API Key' : (o.api_key_set ? '留空表示不修改已保存的 Key' : '粘贴你的 API Key');
+        refreshProviderHint();
       });
     }
+    if (providerSelect) providerSelect.addEventListener('change', () => { errorBox.hidden = true; refreshProviderHint(); });
+    [baseUrlInput, modelInput, keyInput].forEach((el) => { if (el) el.addEventListener('input', refreshProviderHint); });
+    if (modelFetchBtn) modelFetchBtn.addEventListener('click', () => loadModels(false));
+    if (modelFilter) modelFilter.addEventListener('input', () => renderModelOptions(modelFilter.value));
+    if (modelSelect) modelSelect.addEventListener('change', () => {
+      if (modelSelect.value && modelInput) {
+        modelInput.value = modelSelect.value;
+        errorBox.hidden = true;
+        refreshProviderHint();
+      }
+    });
+    if (baseUrlInput) baseUrlInput.addEventListener('change', () => {
+      // 接口地址变了：旧的模型列表不再适用，收起并提示重新获取
+      if (fetchedModels.length) {
+        fetchedModels = [];
+        if (modelPicker) modelPicker.hidden = true;
+        showModelHint('接口地址已更改，请重新点击「获取模型列表」。', false);
+      }
+    });
+    if (testBtn) testBtn.addEventListener('click', runConnectionTest);
 
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       errorBox.hidden = true;
-      const value = (name) => { const el = form.querySelector(`[name="${name}"]`); return el ? String(el.value || '').trim() : ''; };
       const payload = {
-        provider: value('provider') || 'mock',
-        openai: {
-          base_url: value('base_url'),
-          model: value('model'),
-          api_key: form.querySelector('[name="api_key"]') ? String(form.querySelector('[name="api_key"]').value || '') : '',
-          clear_api_key: !!(clearBox && clearBox.checked),
-          timeout_seconds: Number(value('timeout_seconds') || 90)
-        },
-        opencode: {
-          command: value('oc_command'),
-          model: value('oc_model'),
-          agent: value('oc_agent'),
-          workdir: value('oc_workdir'),
-          timeout_seconds: Number(value('oc_timeout_seconds') || 120)
-        }
+        provider: providerSelect ? providerSelect.value : 'mock',
+        openai: currentOpenAI(),
+        opencode: currentOpenCode()
       };
+      const clientErrors = [];
+      if (payload.provider === 'openai_compatible') {
+        if (!payload.openai.base_url) clientErrors.push({ field: 'openai.base_url', message: '请填写接口地址（例如 https://openrouter.ai/api/v1）' });
+        if (!payload.openai.model) clientErrors.push({ field: 'openai.model', message: '请填写或选择模型名称（可点「获取模型列表」后点选）' });
+        if (!payload.openai.api_key && !hasSavedKey()) clientErrors.push({ field: 'openai.api_key', message: '请填写 API Key' });
+      }
+      if (clientErrors.length) {
+        showModalError('ai-settings-error', { message: '保存前请先补全默认引擎的配置（也可以先把默认引擎改回 Mock 离线报告再保存）', details: clientErrors });
+        return;
+      }
       const original = saveBtn.innerHTML;
       saveBtn.disabled = true;
       saveBtn.innerHTML = '<span class="spinner light"></span>保存中…';
@@ -2076,14 +2309,39 @@
     });
 
     view.onclick = (e) => {
+      const preset = e.target.closest('[data-action="fill-preset"]');
+      if (preset && baseUrlInput) {
+        baseUrlInput.value = preset.dataset.url || '';
+        baseUrlInput.focus();
+        if (fetchedModels.length) {
+          fetchedModels = [];
+          if (modelPicker) modelPicker.hidden = true;
+        }
+        showModelHint('已填入接口地址，点击「获取模型列表」拉取可用模型。', false);
+        refreshProviderHint();
+        return;
+      }
+      if (e.target.closest('[data-action="close-model-picker"]')) {
+        if (modelPicker) modelPicker.hidden = true;
+        return;
+      }
       const useDetected = e.target.closest('[data-action="use-detected-opencode"]');
       if (useDetected) {
         const input = document.getElementById('oc-command');
         if (input) { input.value = useDetected.dataset.path || ''; input.focus(); toast('已填入检测到的 OpenCode 路径，点击「保存并生效」后启用', 'info', 4200); }
+        refreshProviderHint();
         return;
       }
       if (e.target.closest('[data-action="reset-ai-settings"]')) confirmResetAISettings();
     };
+
+    refreshProviderHint();
+    // 已配置常见服务商（OpenRouter / DeepSeek / OpenAI / 通义）时自动拉取一次模型列表；
+    // 自定义接口不自动拉取，避免不支持 /models 的网关在加载时产生报错，用户可手动点「获取模型列表」
+    const AUTO_MODEL_HOSTS = /openrouter\.ai|api\.deepseek\.com|api\.openai\.com|dashscope\.aliyuncs\.com|api\.moonshot\.cn|generativelanguage\.googleapis\.com/i;
+    if (baseUrlInput && baseUrlInput.value.trim() && AUTO_MODEL_HOSTS.test(baseUrlInput.value)) {
+      loadModels(true);
+    }
   }
 
   /* ============================================================
@@ -2203,8 +2461,8 @@
       body = `<div class="update-installing"><div class="update-installing-icon"><span class="spinner"></span></div><div class="update-installing-title">正在安装更新并重启…</div><div class="update-installing-text">软件会自动退出并在几秒内重新启动（目标版本 v${esc(state.updateApplyTarget)}）。<br>请保持此页面打开，重启完成后页面会自动刷新。</div></div>`;
       footer = `<div class="modal-foot-info">${icon('info', 15)}<span>更新过程中请勿手动关闭窗口</span></div><div class="modal-foot-actions"></div>`;
     } else if (state.updateError) {
-      body = `<div class="form-error-box" style="margin-bottom:0"><strong>检查更新失败</strong><div style="margin-top:4px">${esc(state.updateError)}</div></div>`;
-      footer = `<div class="modal-foot-info">${icon('info', 15)}<span>检查更新需要访问 GitHub；离线不影响软件其他功能</span></div><div class="modal-foot-actions"><button type="button" class="btn" data-close-modal>关闭</button><button type="button" class="btn btn-primary" data-update-action="check" data-force="1">${icon('refresh', 15)}重试</button></div>`;
+      body = `<div class="form-error-box" style="margin-bottom:0"><strong>检查更新失败</strong><div style="margin-top:4px">${esc(state.updateError)}</div><div class="update-error-hint">请确认软件服务仍在运行；若服务已重启或网络刚恢复，点「重试」即可。</div></div>`;
+      footer = `<div class="modal-foot-info">${icon('info', 15)}<span>离线不影响软件其他功能</span></div><div class="modal-foot-actions"><button type="button" class="btn" data-close-modal>关闭</button><a class="btn btn-ghost" href="${esc(repoUrl)}/releases" target="_blank" rel="noopener">${icon('external', 14)}发布页面</a><button type="button" class="btn btn-primary" data-update-action="check" data-force="1">${icon('refresh', 15)}重试</button></div>`;
     } else if (!r) {
       body = `<div class="update-checking"><span class="spinner"></span><span>正在检查更新…</span></div>`;
       footer = `<div class="modal-foot-info"></div><div class="modal-foot-actions"><button type="button" class="btn" data-close-modal>关闭</button></div>`;
@@ -2215,8 +2473,17 @@
       body = `<div class="update-current"><div class="update-current-icon">${icon('checkCircle', 28)}</div><div><div class="update-current-title">已是最新版本</div><div class="update-current-text">当前 v${esc(current)} 已是最新正式版本${latest && latest.published_at ? `（最新 v${esc(latest.version)} 发布于 ${esc(fmtDateTime(latest.published_at))}）` : ''}，无需更新。</div></div></div>`;
       footer = `<div class="modal-foot-info">${icon('info', 15)}<span>检查时间 ${esc(r.checked_at ? fmtDateTime(r.checked_at) : '刚刚')}${r.cached ? '（缓存结果）' : ''}</span></div><div class="modal-foot-actions"><button type="button" class="btn" data-close-modal>关闭</button><button type="button" class="btn btn-primary" data-update-action="check" data-force="1" ${state.updateChecking ? 'disabled' : ''}>${icon('refresh', 15)}重新检查</button></div>`;
     } else if (r.status === 'error') {
-      body = `<div class="form-error-box" style="margin-bottom:0"><strong>暂时无法检查更新</strong><div style="margin-top:4px">${esc(r.error || '请稍后重试')}</div><div class="update-error-hint">常见原因：网络未连接、GitHub 暂时无法访问，或仓库还没有发布 Release。不影响软件其他功能。</div></div>`;
-      footer = `<div class="modal-foot-info">${icon('info', 15)}<span>当前版本 v${esc(current)}</span></div><div class="modal-foot-actions"><button type="button" class="btn" data-close-modal>关闭</button><button type="button" class="btn btn-primary" data-update-action="check" data-force="1">${icon('refresh', 15)}重试</button></div>`;
+      const errText = r.error || '请稍后重试';
+      const hints = [
+        '若提示「未找到发布信息」：仓库还没有发布 Release（或仓库为私有）——在 GitHub 发布 Release 后这里会自动出现新版本。',
+        '若提示「无法连接 / 超时 / 解析失败」：先检查网络；本机访问 GitHub 受限时，可设置环境变量 <code>VELLORA_UPDATE_PROXY</code>（如 <code>http://127.0.0.1:7890</code>）或 <code>VELLORA_UPDATE_URL</code> 指向可访问的镜像地址，重启软件后生效。',
+        '仓库为私有时，设置环境变量 <code>VELLORA_GITHUB_TOKEN</code>（只读权限即可）后重启软件。'
+      ];
+      const flags = `${info.proxy_configured ? ' · 已配置更新代理' : ''}${info.token_configured ? ' · 已配置 GitHub Token' : ''}`;
+      body = `<div class="form-error-box" style="margin-bottom:0"><strong>暂时无法检查更新</strong><div style="margin-top:4px">${esc(errText)}</div>
+          <ul class="update-hint-list">${hints.map((h) => `<li>${h}</li>`).join('')}</ul>
+          <div class="update-error-hint">检查更新只访问 GitHub API；离线或失败不影响软件其他功能。</div></div>`;
+      footer = `<div class="modal-foot-info">${icon('info', 15)}<span>当前版本 v${esc(current)}${esc(flags)}</span></div><div class="modal-foot-actions"><button type="button" class="btn" data-close-modal>关闭</button><a class="btn btn-ghost" href="${esc(repoUrl)}/releases" target="_blank" rel="noopener">${icon('external', 14)}发布页面</a><button type="button" class="btn btn-primary" data-update-action="check" data-force="1" ${state.updateChecking ? 'disabled' : ''}>${icon('refresh', 15)}重试</button></div>`;
     } else if (available) {
       const notes = (latest.notes || '').trim();
       const notesHtml = notes ? `<div class="markdown update-notes">${renderMarkdown(notes)}</div>` : `<div class="update-no-notes">该版本未填写更新说明，可前往发布页面查看。</div>`;

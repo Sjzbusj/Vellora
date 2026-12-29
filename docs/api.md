@@ -21,8 +21,8 @@
 | --- | --- | --- |
 | 404 | `not_found` | 产品 / 报告不存在 |
 | 409 | `conflict` | SKU 已存在（`errors.field = "sku"`） |
-| 422 | `validation_error` | 请求体校验失败、导入校验失败、未知决策筛选值、不支持的 AI Provider、AI 设置校验失败 |
-| 502 | `provider_error` | AI 引擎失败或输出不可解析；`errors = { "report_id": 12, "provider": "openai_compatible" }` |
+| 422 | `validation_error` | 请求体校验失败、导入校验失败、未知决策筛选值、不支持的 AI Provider、AI 设置校验失败、模型列表请求缺少/写错接口地址 |
+| 502 | `ai_provider_error` | AI 引擎失败、输出不可解析，或 `/api/ai/models` 上游返回错误；`errors = { "report_id": 12, "provider": "openai_compatible" }`（报告生成）或 `{ "status": 401 }`（模型列表） |
 
 ---
 
@@ -251,7 +251,7 @@
 | `openai.clear_api_key` | `true` 时删除已保存的密钥（此时 `api_key` 被忽略；若环境变量有 `AI_API_KEY` 会回落到环境变量） |
 | `openai.base_url` | 非空时须为 `http://` 或 `https://` 且含主机名；空 = 回落到环境变量 |
 | `openai.timeout_seconds` / `opencode.timeout_seconds` | 5–900 |
-| `opencode.workdir` | 空 = 项目根目录；相对路径按项目根目录解析；必须已存在 |
+| `opencode.workdir` | 空 = 默认目录（源码运行为项目根目录，打包版为用户数据目录）；相对路径按项目根目录解析；必须已存在。读取时若已保存的旧路径失效（如旧版打包版写入的 `_MEIxxxx` 临时目录），会自动回落到默认目录并在返回中体现 |
 
 - 语义校验失败返回 `422`，`detail = "AI 设置校验失败"`，`errors` 为字段列表：`[{ "field": "openai.base_url", "message": "接口地址需以 http:// 或 https:// 开头…" }, { "field": "opencode.workdir", "message": "工作目录不存在或不是文件夹：…" }]`，且**不写文件**。
 - Pydantic 校验失败同样 422（如 `provider` 取值非法、超时越界、未知字段）。
@@ -261,6 +261,33 @@
 ### `DELETE /api/ai/settings` → `200 AISettingsPublic`
 
 删除本机配置文件并重建引擎，回到环境变量 / 默认（`mock`）状态；文件不存在时同样返回 200。不影响产品、评分与历史报告。
+
+### `POST /api/ai/models` → `200 AIModelsResult`
+
+请求 OpenAI 兼容接口的 `GET {base_url}/models` 并归一化返回。不修改任何配置。请求体（可省略）：
+
+```json
+{ "base_url": "https://openrouter.ai/api/v1", "api_key": "sk-or-v1-…" }
+```
+
+- `base_url` / `api_key` 留空时分别回落到当前生效的配置（已保存或环境变量）；`api_key` 只用于本次请求，**不会写入文件、日志或响应**
+- 响应：`{ "base_url": "…", "count": 460, "models": [{ "id": "deepseek/deepseek-chat", "name": "DeepSeek V3", "context_length": 163840, "prompt_usd_per_m": "0.2574", "completion_usd_per_m": "1.03" }] }`（按 `id` 排序去重，最多 800 个；无价格字段时为空字符串，免费模型为 `"0"`）
+- 上游错误返回 `502 ai_provider_error`（`errors.status` 为上游 HTTP 状态码），消息为中文原因：「API Key 无效或已过期（HTTP 401）…」；404 提示该接口不支持 `/models`，可手动填写模型；网络错误提示无法连接及原因
+
+### `POST /api/ai/test` → `200 AITestResult`
+
+测试引擎是否真的可用（不保存配置）。请求体：
+
+```json
+{ "provider": "openai_compatible", "openai": { "base_url": "", "model": "", "api_key": "", "clear_api_key": false, "timeout_seconds": 90 }, "opencode": null }
+```
+
+- `openai` / `opencode` 段可省略或留空，留空字段回落到当前生效配置；`provider` 取 `mock` / `openai_compatible` / `opencode`
+- `openai_compatible`：先请求 `/models` 校验地址与 Key（返回模型数量），若填写/保存了模型则再用该模型发送一次极小对话（`max_tokens=16`）确认可调用；模型不在列表、地区受限（403）、余额不足（402）、Key 无效（401）、限流（429）等都会返回 `ok=false` 与中文原因
+- `opencode`：解析可执行文件路径并执行 `--version` 校验
+- 响应：`{ "ok": true, "provider": "openai_compatible", "message": "连接成功：…", "latency_ms": 4912, "model": "deepseek/deepseek-chat", "models_count": 460, "detail": { "base_url": "…", "models_count": 460, "chat_ok": true, "chat_latency_ms": 1843, "upstream_provider": "StreamLake" } }`
+- 失败时仍返回 200，`ok=false`，`message` 给出可操作原因（如「模型连通性测试失败：没有访问权限（HTTP 403）：可能是 Key 被限制、地区受限或该模型未开放。详情：This model is not available in your region.」）；`detail.chat_ok=false` 表示接口与 Key 有效但该模型无法调用
+- 响应中不包含完整 API Key
 
 ### `POST /api/products/{product_id}/reports` → `201 AIReportOut`
 
@@ -320,12 +347,14 @@
   "check_url": "https://api.github.com/repos/Sjzbusj/Vellora/releases/latest",
   "enabled": true, "frozen": true, "can_self_update": true, "mode": "windows-exe",
   "platform": "win32", "updates_dir": "C:\\Users\\you\\AppData\\Local\\Vellora\\updates",
+  "proxy_configured": false, "token_configured": false,
   "last_check": null,
   "download": { "state": "idle", "version": "", "file_name": "", "saved_path": "", "downloaded": 0, "total": 0, "percent": 0.0, "error": "", "can_apply": false }
 }
 ```
 
 - `mode`：`windows-exe`（可一键下载并重启安装）/ `source`（源码运行，只能跳转手动下载）/ `packaged-other`
+- `proxy_configured` / `token_configured`：是否设置了 `VELLORA_UPDATE_PROXY` / `VELLORA_GITHUB_TOKEN`（只返回布尔值，不返回具体值）
 - `download.state`：`idle` → `downloading` → `ready` → `installing`；失败为 `error`
 
 ### `POST /api/update/check` → `200 UpdateCheckResult`
@@ -350,7 +379,7 @@
 }
 ```
 
-- `status`：`update_available`（有新版本）/ `up_to_date`（已是最新或远端更旧）/ `disabled`（`VELLORA_UPDATE_CHECK=0`）/ `error`（`error` 给出中文原因：未发布 Release、限流、无法连接、超时、无法识别的数据、非法 tag 等，`latest=null`）
+- `status`：`update_available`（有新版本）/ `up_to_date`（已是最新或远端更旧）/ `disabled`（`VELLORA_UPDATE_CHECK=0`）/ `error`（`error` 给出中文原因，`latest=null`：404 仓库不存在/私有/还没有发布 Release、403/429 限流或私有、网络不可达并附原因、超时、无法识别的数据、非法 tag 等）。上游请求失败会自动重试一次；设置 `VELLORA_UPDATE_PROXY` 走代理、`VELLORA_GITHUB_TOKEN` 访问私有仓库或提高限额
 - `latest.notes` 即 GitHub Release 正文（Markdown 原文，≤20000 字符），前端渲染为「更新说明」
 - `latest.asset`：从 Release 资产里挑选的 Windows 安装包（`.exe`，优先含 `win-x64` / `windows` / `setup` / `installer` 字样）；没有 exe 时为 `null`（前端提供「前往发布页面」）
 - `up_to_date` 时 `latest.notes` 为空、`asset=null`；`prerelease` 为 true 时页面会标注「预发布版本」
@@ -463,6 +492,10 @@ curl -s -X POST http://127.0.0.1:8000/api/import/preview -F "file=@data/template
 curl -s http://127.0.0.1:8000/api/ai/settings
 curl -s -X PUT http://127.0.0.1:8000/api/ai/settings -H "Content-Type: application/json" -d "{\"provider\":\"openai_compatible\",\"openai\":{\"base_url\":\"https://api.deepseek.com/v1\",\"model\":\"deepseek-chat\",\"api_key\":\"sk-xxxx\"}}"
 curl -s -X DELETE http://127.0.0.1:8000/api/ai/settings
+
+# AI 模型列表与连接测试（api_key 留空时使用已保存/环境变量密钥）
+curl -s -X POST http://127.0.0.1:8000/api/ai/models -H "Content-Type: application/json" -d '{"base_url":"https://openrouter.ai/api/v1","api_key":""}'
+curl -s -X POST http://127.0.0.1:8000/api/ai/test -H "Content-Type: application/json" -d '{"provider":"openai_compatible"}'
 
 # 应用内更新与系统信息
 curl -s http://127.0.0.1:8000/api/update/info

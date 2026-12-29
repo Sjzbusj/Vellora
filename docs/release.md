@@ -62,7 +62,7 @@ git push origin main --tags
 
 源码运行（`run.py` / `start.bat`）不支持一键覆盖，弹窗会显示「下载新版本」链接并说明原因；下载后手动替换即可。
 
-更新源可用环境变量 `VELLORA_UPDATE_URL` 覆盖（同 GitHub `releases/latest` 结构的 JSON，用于内网镜像或测试）；设置 `VELLORA_UPDATE_CHECK=0` 可完全关闭检查。
+更新源可用环境变量 `VELLORA_UPDATE_URL` 覆盖（同 GitHub `releases/latest` 结构的 JSON，用于内网镜像或测试）；`VELLORA_UPDATE_PROXY` 指定 HTTP(S) 代理；`VELLORA_GITHUB_TOKEN`（或 `GITHUB_TOKEN`，只读权限即可）用于私有仓库或提高 API 限额；设置 `VELLORA_UPDATE_CHECK=0` 可完全关闭检查。请求失败会自动重试一次。
 
 ## 4. 手机访问（iPhone / Android）
 
@@ -100,8 +100,9 @@ git push origin main --tags
 
 | 现象 | 处理 |
 | --- | --- |
-| 「检查更新」提示未找到发布信息 | 仓库还没有正式 Release，或 Release 是草稿；按第 2 节发布一个正式 Release |
-| 「检查更新」提示限流/无法连接 | GitHub API 未登录时每小时 60 次（单机够用）；网络不通时不影响其他功能，可稍后重试或前往 Releases 页面手动下载 |
+| 「检查更新」提示未找到发布信息（HTTP 404） | 仓库 `Sjzbusj/Vellora` 不存在、为私有仓库，或还没有正式 Release（或为草稿）；按第 2 节发布一个正式 Release；私有库可设置 `VELLORA_GITHUB_TOKEN` |
+| 「检查更新」提示限流 / 访问受限（403/429） | GitHub API 未登录时每小时 60 次（单机够用）；可稍后重试、设置 `VELLORA_GITHUB_TOKEN` 提高限额，或前往 Releases 页面手动下载 |
+| 「检查更新」提示无法连接更新服务器 | 本机访问 GitHub 受限：设置 `VELLORA_UPDATE_PROXY`（如 `http://127.0.0.1:7890`）或 `VELLORA_UPDATE_URL` 指向内网镜像（同结构 JSON）后重启；弹窗会显示具体网络原因（解析失败/连接被拒绝/超时/TLS） |
 | 打包版点「立即更新」后没重启成功 | 查看 `updates\apply_update.log`；常见原因是 exe 被安全软件拦截或没有写入权限（把 exe 放在可写目录，或手动运行新下载的安装包） |
 | 下载的 exe 双击被杀毒软件拦截 | PyInstaller 单文件程序偶发误报；可将 `%LOCALAPPDATA%\Vellora\updates\` 加入信任，或校验 `SHA256SUMS.txt` |
 | 手机打不开 `http://IP:8000` | 确认用 `--lan` 启动、电脑防火墙允许专用网络、手机与电脑同一 Wi-Fi、IP 用 `ipconfig` 核对 |

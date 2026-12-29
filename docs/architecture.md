@@ -31,7 +31,7 @@
 backend/app/
 ├── main.py            create_app()：异常处理器（DomainError / RequestValidationError 中文化）、路由注册、静态资源、/manifest.webmanifest、/sw.js
 ├── version.py         APP_NAME / VERSION / GITHUB_REPO / DEFAULT_UPDATE_URL（发版只改这里）
-├── config.py          Settings.from_env()：路径、规则、导出、AI 兜底、更新配置；源码与打包（frozen：资源在 _MEIPASS，数据在用户目录）
+├── config.py          Settings.from_env()：路径、规则、导出、AI 兜底、更新配置；源码与打包（frozen：资源在 _MEIPASS，数据在用户目录，基准目录取 exe 所在目录而非临时解包目录，OpenCode 默认工作目录取数据目录）
 ├── container.py       build_container(settings)：一次性装配 Database、仓储、服务、AI 引擎、AI 设置服务与更新服务
 ├── database.py        Database.connect/session/migrate；session() 负责提交、回滚与关闭（Windows 下避免文件句柄占用）
 ├── errors.py          DomainError 体系：NotFound(404) / Conflict(409) / Validation(422) / Provider(502)
@@ -43,9 +43,9 @@ backend/app/
 │   ├── profit_service.py   利润模型（纯函数式，无 IO）
 │   ├── scoring_service.py  利润 → 八维 → 门槛 → 决策；build_snapshot 生成落库行
 │   ├── product_service.py  产品 CRUD、列表筛选、重算、总览统计；事务内“写产品 + 写首条快照”
-│   ├── ai_settings_service.py 本机 AI 配置（data/ai_settings.json）：读取/合并/校验/0600 原子写入、密钥掩码、OpenCode 路径探测
+│   ├── ai_settings_service.py 本机 AI 配置（ai_settings.json）：读取/合并/校验/0600 原子写入、密钥掩码、OpenCode 路径探测；已保存但已失效的 OpenCode 工作目录自动回落到有效默认目录
 │   ├── ai_report_service.py Provider 注册与编排、reload_providers、失败留痕、结构化合成与 Markdown 渲染
-│   ├── update_service.py   应用内更新：检查 Release、语义化版本比较、缓存、下载进度、MZ 校验、安装脚本与重启
+│   ├── update_service.py   应用内更新：检查 Release（失败重试一次、代理/Token、中文诊断）、语义化版本比较、缓存、下载进度、MZ 校验、安装脚本与重启
 │   ├── import_service.py   表头归一化映射、逐行解析校验、预览/提交（BEGIN IMMEDIATE）、批次记录
 │   └── export_service.py   导入模板、汇总评分表、单产品评分卡（openpyxl，带样式与数据验证）
 ├── repositories/      SQL 集中处：products / product_scores / ai_reports / import_batches
@@ -53,6 +53,7 @@ backend/app/
 ├── schemas/           Pydantic v2 请求/响应模型（product / ai / update）
 ├── ai/
 │   ├── base.py           AIProvider 抽象（analyze_product / health / health_dict）、AIResult、AIProviderError
+│   ├── probe.py          AI 连通性探测：/models 归一化（价格换算、排序去重）、最小对话探测、OpenCode --version、上游错误翻译
 │   ├── prompting.py      SYSTEM_PROMPT、build_context、derive_missing_data、deterministic_fields、compose_structured
 │   ├── parsing.py        extract_json_object：整体 JSON → 代码块 → 扫描 raw_decode
 │   ├── renderer.py       render_markdown：9 个固定章节
@@ -127,7 +128,7 @@ POST /api/products/{id}/reports {provider?}
   → build_context：产品档案 + 评分/门槛/维度 + 利润 + 规则摘要 + derive_missing_data
   → provider.analyze_product(context)
         ├─ MockProvider：按上下文确定性拼装解释文本
-        ├─ OpenAICompatibleProvider：system + user prompt → /chat/completions → extract_json_object
+        ├─ OpenAICompatibleProvider：system + user prompt → /chat/completions（OpenRouter 自动带 Referer/X-Title）→ extract_json_object；401/402/403/404/429/5xx、超时与网络错误均转为中文原因
         └─ OpenCodeProvider：opencode run → 从 stdout 提取 JSON
   → compose_structured(ai_fields, context)：校验 AI 文本字段，并以 deterministic_fields 覆盖结论/门槛/评分/利润
   → render_markdown(structured, context, meta)：固定 9 章节
@@ -144,12 +145,20 @@ GET    /api/ai/settings  → AISettingsService.public_view()（只含掩码）+ 
 PUT    /api/ai/settings  → 校验（Pydantic + 语义）→ 合并写 data/ai_settings.json（0600、原子替换）
                          → AIReportService.reload_providers()：self.settings = effective()，重建三个标准 Provider
 DELETE /api/ai/settings  → 删除本机配置文件 → reload_providers() → 回到环境变量/默认
+POST   /api/ai/models    → fetch_remote_models(base_url, api_key)：GET {base}/models（Key 仅用于本次请求）
+                           → 归一化 id / name / context_length / prompt_usd_per_m / completion_usd_per_m → 按 id 排序去重（≤800）
+POST   /api/ai/test      → mock：直接可用
+                           openai_compatible：/models 校验地址与 Key → 若指定模型再发一次 max_tokens=16 的极小对话
+                                               （可发现地区限制 403、无权限、模型下线、余额不足 402 等）
+                           opencode：解析可执行文件并执行 --version
 ```
 
 - **优先级**：`effective()` = 页面保存的非空值 > 环境变量 > 内置默认（`mock`）。配置文件损坏或取值非法时按未设置处理，不影响启动。
 - **密钥处理**：`ai_api_key` 可省略/留空（保持原值）、`clear_api_key=true`（删除）；`public_view()` 只返回 `api_key_masked`（如 `sk-…7890`）与来源（`settings` / `env`）；Provider 健康文案、接口响应、日志均不含完整密钥。文件以 0600 权限原子写入，已加入 `.gitignore`。
 - **生效方式**：保存即重建 `MockProvider` / `OpenAICompatibleProvider` / `OpenCodeProvider`（外部注入的自定义 Provider 保留），默认引擎标记、`/api/health` 的 `default_provider`、详情页默认选项立即跟随，无需重启。
 - **OpenCode 路径自动探测**：`shutil.which("opencode"/"opencode-cli")` → `%LOCALAPPDATA%\Programs\ai.opencode.desktop\opencode-cli.exe` 等常见安装位置（只检查文件存在，不执行）；页面可一键填入。
+- **模型列表与连接测试**：页面「获取模型列表」调用 `POST /api/ai/models`，支持关键词筛选与价格展示；「测试连接」调用 `POST /api/ai/test`，不保存配置、不回显密钥，用最小对话提前发现模型级问题（1.0.1 起）。
+- **失效工作目录回落**：`effective()` 读取已保存的 `opencode_workdir` 时若目录已不存在（例如旧版打包版写入的 `_MEIxxxx` 临时解包目录），回落到 `base.opencode_workdir`（打包版为数据目录），`public_view()` 也返回回落后的值，因此后续保存不会再被 422 拦住。
 
 ### 4.5 应用内更新（GitHub Release → 下载 → 覆盖安装重启）
 
@@ -166,9 +175,10 @@ POST /api/update/apply   → 仅 frozen 且 Windows：MZ 校验 → 写 apply_up
                            → 通过 app.state.shutdown_callback 让 uvicorn 退出；前端轮询 /api/health 等 version 变为新版本后刷新
 ```
 
-- **数据目录与冻结环境**：`Settings.from_env()` 在 `sys.frozen` 时把资源根设为 `_MEIPASS`、数据根设为 `%LOCALAPPDATA%\Vellora`（`VELLORA_DATA_DIR` 可覆盖）；`run.py` 作为 PyInstaller 入口，挂载 `app.state.shutdown_callback`，并用 `--port/--lan/--no-browser` 与单实例探测控制启动行为。
+- **数据目录与冻结环境**：`Settings.from_env()` 在 `sys.frozen` 时把资源根设为 `_MEIPASS`、数据根设为 `%LOCALAPPDATA%\Vellora`（`VELLORA_DATA_DIR` 可覆盖）；基准目录与 OpenCode 默认工作目录取 exe 目录 / 数据目录（不能指向 `_MEIPASS`，否则 exe 退出后路径失效）；`run.py` 作为 PyInstaller 入口，挂载 `app.state.shutdown_callback`，并用 `--port/--lan/--no-browser` 与单实例探测控制启动行为。
 - **实现教训（踩过的坑）**：启动更新脚本不能带 `DETACHED_PROCESS`（本机会令系统脚本引擎静默退出、脚本不执行），用 `CREATE_NO_WINDOW|CREATE_NEW_PROCESS_GROUP`；旧进程退出后新版本继承的 PyInstaller 环境变量（`_PYI_ARCHIVE_FILE`、`_PYI_APPLICATION_HOME_DIR` 等）必须先清除，否则新 exe 会尝试复用已删除的旧解包目录而启动失败。
 - **诊断**：`updates/apply_update.log` 记录移动与启动结果；下载失败/不完整会清理 `.part`。源码运行 `apply` 返回 422 与手动下载地址；前端据此展示「下载新版本」。
+- **网络访问**：`_fetch_release` 使用 `settings.update_proxy`（`VELLORA_UPDATE_PROXY`）构建 opener，可附带 `VELLORA_GITHUB_TOKEN` / `GITHUB_TOKEN` 的 Bearer 头；网络错误或 5xx 自动重试一次；错误按 404（仓库/私有/未发布 Release）、403/429（限流或私有）、URLError（附原因）、超时分别给出中文提示，`/api/update/info` 只暴露 `proxy_configured` / `token_configured` 布尔值。
 - **发布链路**：`version.py`（版本号）+ `CHANGELOG.md`（更新说明）→ tag `vX.Y.Z` → `.github/workflows/release.yml` 校验 tag 与版本一致、运行测试、构建 exe、生成 `SHA256SUMS.txt`、把 CHANGELOG 段落作为 Release 正文发布；`scripts/release_notes.py` 可在本地复现同样的说明提取。
 
 ## 5. 前端
@@ -196,8 +206,8 @@ POST /api/update/apply   → 仅 frozen 且 Windows：MZ 校验 → 写 apply_up
 | --- | --- | --- |
 | 404 | `not_found` | 产品 / 报告 / 评分不存在 |
 | 409 | `conflict` | SKU 已存在（`errors.field = "sku"`） |
-| 422 | `validation_error` | 请求体/查询参数校验失败、导入文件校验失败、未知决策筛选值、不支持的 Provider、AI 设置校验失败（`errors` 为字段列表） |
-| 502 | `provider_error` | AI 上游失败或输出不可解析（`errors` 含 `report_id`、`provider`） |
+| 422 | `validation_error` | 请求体/查询参数校验失败、导入文件校验失败、未知决策筛选值、不支持的 Provider、AI 设置校验失败（`errors` 为字段列表）、模型列表请求的接口地址非法 |
+| 502 | `ai_provider_error` | AI 上游失败或输出不可解析（`errors` 含 `report_id`、`provider`）；`/api/ai/models` 上游错误（`errors` 含 `status`） |
 
 Pydantic 常用错误类型（missing / greater_than_equal / less_than_equal / string_too_short / decimal_parsing / literal_error / value_error 等）被翻译为中文提示，字段名保留英文字段名便于定位。
 

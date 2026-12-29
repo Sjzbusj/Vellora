@@ -26,6 +26,26 @@ from backend.tests.conftest import make_settings
 EXE_BYTES = b"MZ" + b"\x90" * 2048 + b"VELLORA-FAKE-EXE-PAYLOAD"
 
 
+def _next_version(version: str) -> str:
+    major, minor, patch = version.split(".")
+    return f"{major}.{minor}.{int(patch) + 1}"
+
+
+NEXT_VERSION = _next_version(VERSION)          # 相对当前 VERSION 的下一个补丁版本（如 1.0.1 → 1.0.2）
+NEXT_TAG = f"v{NEXT_VERSION}"
+NEXT_ASSET = f"Vellora-{NEXT_VERSION}-win-x64.exe"
+
+
+def _next_version(version: str) -> str:
+    major, minor, patch = version.split(".")
+    return f"{major}.{minor}.{int(patch) + 1}"
+
+
+NEXT_VERSION = _next_version(VERSION)          # 相对当前 VERSION 的下一个补丁版本（如 1.0.1 → 1.0.2）
+NEXT_TAG = f"v{NEXT_VERSION}"
+NEXT_ASSET = f"Vellora-{NEXT_VERSION}-win-x64.exe"
+
+
 # ---------- 本地模拟更新源（/release.json + /asset.exe） ----------
 
 class MockReleaseServer:
@@ -79,10 +99,10 @@ class MockReleaseServer:
 
     def release_payload(
         self,
-        tag: str = "v1.0.1",
+        tag: str = NEXT_TAG,
         *,
         notes: str = "## 更新内容\n\n- 新增：应用内检查更新与一键升级\n- 修复：若干细节问题\n",
-        asset_name: str | None = "Vellora-v1.0.1-win-x64.exe",
+        asset_name: str | None = NEXT_ASSET,
         extra_assets: bool = True,
         asset_url: str | None = None,
         asset_size: int | None = None,
@@ -308,16 +328,16 @@ def test_download_then_apply_in_source_mode_requires_manual_install(release_serv
     with pytest.raises(ValidationError):        # 还没检查过
         service.start_download()
 
-    release_server.release = release_server.release_payload("v1.0.1")
+    release_server.release = release_server.release_payload()
     check = service.check()
     assert check["status"] == "update_available"
-    assert check["latest"]["asset"]["name"] == "Vellora-v1.0.1-win-x64.exe"
+    assert check["latest"]["asset"]["name"] == NEXT_ASSET
 
     started = service.start_download()
     assert started["state"] in {"downloading", "ready"}
     state = wait_download(service)
     assert state["state"] == "ready"
-    assert state["version"] == "1.0.1"
+    assert state["version"] == NEXT_VERSION
     assert state["percent"] == 100.0
     assert state["downloaded"] == len(EXE_BYTES) == state["total"]
     assert state["error"] == ""
@@ -343,7 +363,7 @@ def test_download_then_apply_in_source_mode_requires_manual_install(release_serv
 
 def test_download_rejects_non_loopback_http_and_missing_asset(release_server: MockReleaseServer, tmp_path: Path):
     service = make_service(tmp_path, release_server)
-    release_server.release = release_server.release_payload("v1.0.1", asset_url="http://example.com/Vellora.exe")
+    release_server.release = release_server.release_payload(asset_url="http://example.com/Vellora.exe")
     assert service.check()["status"] == "update_available"
     with pytest.raises(ValidationError) as exc:
         service.start_download()
@@ -359,7 +379,7 @@ def test_download_rejects_non_loopback_http_and_missing_asset(release_server: Mo
 
 def test_download_failure_sets_error_state_and_cleans_part_file(release_server: MockReleaseServer, tmp_path: Path):
     service = make_service(tmp_path, release_server)
-    release_server.release = release_server.release_payload("v1.0.1")
+    release_server.release = release_server.release_payload()
     service.check()
     release_server.asset_status = 404
     service.start_download()
@@ -383,7 +403,7 @@ def test_apply_requires_ready_and_valid_exe_and_resets_when_version_changes(rele
     # 模拟打包环境：仅验证前置校验（不真正启动 PowerShell / 覆盖程序）
     frozen_settings = dataclasses.replace(make_settings(tmp_path, update_check_url=f"{release_server.base_url}/release.json"), frozen=True)
     frozen = UpdateService(frozen_settings, version="1.0.0")
-    release_server.release = release_server.release_payload("v1.0.1")
+    release_server.release = release_server.release_payload()
     frozen.check()
     assert frozen.info()["mode"] == "windows-exe"
     frozen.start_download()
@@ -419,7 +439,7 @@ def test_apply_requires_ready_and_valid_exe_and_resets_when_version_changes(rele
 # ---------- HTTP 接口 ----------
 
 def test_update_api_endpoints(tmp_path: Path, release_server: MockReleaseServer):
-    release_server.release = release_server.release_payload("v1.0.1")
+    release_server.release = release_server.release_payload()
     settings = make_settings(
         tmp_path,
         update_check_url=f"{release_server.base_url}/release.json",
@@ -440,7 +460,7 @@ def test_update_api_endpoints(tmp_path: Path, release_server: MockReleaseServer)
         assert checked.status_code == 200
         body = checked.json()
         assert body["status"] == "update_available"
-        assert body["latest"]["version"] == "1.0.1"
+        assert body["latest"]["version"] == NEXT_VERSION
         assert "新增：应用内检查更新与一键升级" in body["latest"]["notes"]
         assert body["latest"]["asset"]["name"].endswith(".exe")
 
@@ -505,3 +525,105 @@ def test_apply_without_ready_download_returns_409(tmp_path: Path, release_server
         resp = client.post("/api/update/apply")
         assert resp.status_code == 409
         assert resp.json()["code"] == "conflict"
+
+
+# ---------- 联网诊断、代理 / Token 配置 ----------
+
+def test_update_info_reports_proxy_and_token_flags_without_leaking_token(tmp_path: Path):
+    service = UpdateService(
+        make_settings(tmp_path, update_proxy="http://127.0.0.1:7890", github_token="ghp_supersecret1234567890"),
+        version="1.0.0",
+        fetcher=lambda url: {},
+        check_url="https://x/release.json",
+    )
+    info = service.info()
+    assert info["proxy_configured"] is True and info["token_configured"] is True
+    assert "ghp_supersecret" not in json.dumps(info, ensure_ascii=False)
+    headers = service._auth_headers()
+    assert headers["Authorization"] == "Bearer ghp_supersecret1234567890"
+    assert "X-GitHub-Api-Version" in headers
+
+
+def test_update_errors_include_repo_reason_and_proxy_hint(tmp_path: Path):
+    import io
+
+    def err404(url):
+        raise urllib.error.HTTPError(url, 404, "Not Found", None, io.BytesIO(b'{"message":"Not Found"}'))
+
+    service = UpdateService(make_settings(tmp_path), version="1.0.0", fetcher=err404, check_url="https://x/release.json")
+    result = service.check()
+    assert result["status"] == "error"
+    assert "Sjzbusj/Vellora" in result["error"] and "还没有发布 Release" in result["error"]
+
+    def offline(url):
+        raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+    service = UpdateService(make_settings(tmp_path), version="1.0.0", fetcher=offline, check_url="https://x/release.json")
+    result = service.check()
+    assert "无法连接更新服务器" in result["error"]
+    assert "连接被拒绝" in result["error"]
+    assert "VELLORA_UPDATE_PROXY" in result["error"]
+
+
+def test_default_fetcher_reaches_a_local_release_server(release_server: MockReleaseServer, tmp_path: Path):
+    """不注入 fetcher 时走真实 urllib 路径（指向本地模拟 Release 服务）。"""
+    release_server.release = release_server.release_payload()
+    service = UpdateService(
+        make_settings(tmp_path, update_check_url=f"{release_server.base_url}/release.json", update_dir=tmp_path / "updates"),
+        version="1.0.0",
+    )
+    result = service.check()
+    assert result["status"] == "update_available", result
+    assert result["latest"]["version"] == NEXT_VERSION
+    assert any(hit == "/release.json" for hit in release_server.hits)
+
+
+# ---------- 联网诊断、代理 / Token 配置 ----------
+
+def test_update_info_reports_proxy_and_token_flags_without_leaking_token(tmp_path: Path):
+    service = UpdateService(
+        make_settings(tmp_path, update_proxy="http://127.0.0.1:7890", github_token="ghp_supersecret1234567890"),
+        version="1.0.0",
+        fetcher=lambda url: {},
+        check_url="https://x/release.json",
+    )
+    info = service.info()
+    assert info["proxy_configured"] is True and info["token_configured"] is True
+    assert "ghp_supersecret" not in json.dumps(info, ensure_ascii=False)
+    headers = service._auth_headers()
+    assert headers["Authorization"] == "Bearer ghp_supersecret1234567890"
+    assert "X-GitHub-Api-Version" in headers
+
+
+def test_update_errors_include_repo_reason_and_proxy_hint(tmp_path: Path):
+    import io
+
+    def err404(url):
+        raise urllib.error.HTTPError(url, 404, "Not Found", None, io.BytesIO(b'{"message":"Not Found"}'))
+
+    service = UpdateService(make_settings(tmp_path), version="1.0.0", fetcher=err404, check_url="https://x/release.json")
+    result = service.check()
+    assert result["status"] == "error"
+    assert "Sjzbusj/Vellora" in result["error"] and "还没有发布 Release" in result["error"]
+
+    def offline(url):
+        raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+    service = UpdateService(make_settings(tmp_path), version="1.0.0", fetcher=offline, check_url="https://x/release.json")
+    result = service.check()
+    assert "无法连接更新服务器" in result["error"]
+    assert "连接被拒绝" in result["error"]
+    assert "VELLORA_UPDATE_PROXY" in result["error"]
+
+
+def test_default_fetcher_reaches_a_local_release_server(release_server: MockReleaseServer, tmp_path: Path):
+    """不注入 fetcher 时走真实 urllib 路径（指向本地模拟 Release 服务）。"""
+    release_server.release = release_server.release_payload()
+    service = UpdateService(
+        make_settings(tmp_path, update_check_url=f"{release_server.base_url}/release.json", update_dir=tmp_path / "updates"),
+        version="1.0.0",
+    )
+    result = service.check()
+    assert result["status"] == "update_available", result
+    assert result["latest"]["version"] == NEXT_VERSION
+    assert any(hit == "/release.json" for hit in release_server.hits)

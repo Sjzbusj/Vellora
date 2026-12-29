@@ -1,4 +1,4 @@
-"""OpenAI 兼容接口 Provider（DeepSeek、Kimi、通义、OpenAI 等）。仅使用标准库。
+"""OpenAI 兼容接口 Provider（DeepSeek、Kimi、通义、OpenRouter、OpenAI 等）。仅使用标准库。
 
 配置来自环境变量（AI_BASE_URL / AI_MODEL / AI_API_KEY）或页面「AI 设置」保存到本机
 data/ai_settings.json 的值；密钥不回显、不写日志。
@@ -14,7 +14,10 @@ from typing import Any
 from ..config import Settings
 from .base import AIProvider, AIProviderError, AIResult
 from .parsing import extract_json_object
+from .probe import http_error_detail, http_error_message, reason_text
 from .prompting import SYSTEM_PROMPT, build_user_prompt
+
+OPENROUTER_REFERER = "https://github.com/Sjzbusj/Vellora"
 
 
 class OpenAICompatibleProvider(AIProvider):
@@ -38,14 +41,18 @@ class OpenAICompatibleProvider(AIProvider):
                 "缺少配置：" + "、".join(missing)
                 + "。请在页面「AI 设置」中填写接口地址、模型与 API Key，或设置对应环境变量（参考 README「接入真实 AI 模型」）。"
             )
-        return True, f"已配置 {self.settings.ai_base_url.rstrip('/')}/chat/completions，模型 {self.model_name}，超时 {self.settings.ai_timeout_seconds:g}s。"
+        target = f"{self.settings.ai_base_url.rstrip('/')}/chat/completions"
+        if "openrouter.ai" in self.settings.ai_base_url.lower():
+            target = "OpenRouter · " + target
+        return True, f"已配置 {target}，模型 {self.model_name}，超时 {self.settings.ai_timeout_seconds:g}s。"
 
     def analyze_product(self, context: dict[str, Any]) -> AIResult:
         available, message = self.health()
         if not available:
             raise AIProviderError(message, code="not_configured")
 
-        url = self.settings.ai_base_url.rstrip("/") + "/chat/completions"
+        base_url = self.settings.ai_base_url.rstrip("/")
+        url = base_url + "/chat/completions"
         body = {
             "model": self.settings.ai_model,
             "temperature": 0.2,
@@ -54,38 +61,73 @@ class OpenAICompatibleProvider(AIProvider):
                 {"role": "user", "content": build_user_prompt(context)},
             ],
         }
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {self.settings.ai_api_key}",
+            "User-Agent": "Vellora/1.0",
+        }
+        # OpenRouter 建议带 Referer 与 X-Title（仅用于应用标识与用量统计，不含密钥）
+        if "openrouter.ai" in base_url.lower():
+            headers["HTTP-Referer"] = OPENROUTER_REFERER
+            headers["X-Title"] = "Vellora"
         request = urllib.request.Request(
             url,
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.settings.ai_api_key}",
-            },
+            headers=headers,
             method="POST",
         )
         try:
             with urllib.request.urlopen(request, timeout=self.settings.ai_timeout_seconds) as response:
-                payload = json.loads(response.read().decode("utf-8", errors="replace"))
+                raw_payload = response.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                detail = exc.read().decode("utf-8", errors="replace")[:400]
-            except Exception:  # pragma: no cover - 仅用于错误信息
-                pass
-            raise AIProviderError(f"模型接口返回 HTTP {exc.code}：{detail or exc.reason}", code="http_error") from exc
+            detail = http_error_detail(exc)
+            raise AIProviderError(http_error_message(exc.code, detail), code=f"http_{exc.code}") from exc
         except urllib.error.URLError as exc:
-            raise AIProviderError(f"无法连接模型接口：{exc.reason}", code="network_error") from exc
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason).lower():
+                raise AIProviderError(
+                    f"模型接口调用超时（{self.settings.ai_timeout_seconds:g}s），可在「AI 设置」中调大超时时间后重试",
+                    code="timeout",
+                ) from exc
+            raise AIProviderError(
+                f"无法连接模型接口（{base_url}）：{reason_text(reason)}。请检查网络、代理或接口地址。",
+                code="network_error",
+            ) from exc
         except (TimeoutError, socket.timeout) as exc:
-            raise AIProviderError(f"模型接口调用超时（{self.settings.ai_timeout_seconds:g}s）", code="timeout") from exc
-        except json.JSONDecodeError as exc:
-            raise AIProviderError("模型接口返回的不是合法 JSON", code="invalid_response") from exc
+            raise AIProviderError(
+                f"模型接口调用超时（{self.settings.ai_timeout_seconds:g}s），可在「AI 设置」中调大超时时间后重试",
+                code="timeout",
+            ) from exc
 
         try:
-            content = payload["choices"][0]["message"]["content"]
+            payload = json.loads(raw_payload)
+        except ValueError as exc:
+            raise AIProviderError("模型接口返回的不是合法 JSON（请检查接口地址是否正确）", code="invalid_response") from exc
+        if not isinstance(payload, dict):
+            raise AIProviderError("模型接口返回了无法识别的数据格式", code="invalid_response")
+
+        # 少数网关在 200 响应里返回 error 对象
+        if payload.get("error") and not payload.get("choices"):
+            err = payload.get("error")
+            if isinstance(err, dict):
+                err_msg = str(err.get("message") or err.get("code") or "未知错误")
+            else:
+                err_msg = str(err)
+            raise AIProviderError(f"模型接口返回错误：{err_msg[:300]}", code="upstream_error", raw_response=raw_payload[:8000])
+
+        try:
+            choice = payload["choices"][0]
+            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise AIProviderError("模型接口响应缺少 choices[0].message.content", code="invalid_response") from exc
+            raise AIProviderError("模型接口响应缺少 choices[0].message.content", code="invalid_response", raw_response=raw_payload[:8000]) from exc
+        if isinstance(content, list):
+            # 兼容分段内容（[{"type": "text", "text": "..."}]）
+            content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
         if not isinstance(content, str) or not content.strip():
-            raise AIProviderError("模型返回内容为空", code="empty_response")
+            finish = choice.get("finish_reason") if isinstance(choice, dict) else ""
+            hint = "（输出被截断或模型返回了空内容，可尝试更换模型或调大模型输出上限）" if finish else ""
+            raise AIProviderError(f"模型返回内容为空{hint}", code="empty_response", raw_response=raw_payload[:8000])
         raw = content
         try:
             parsed = extract_json_object(content)

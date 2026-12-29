@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -68,45 +70,50 @@ def is_newer(latest: Any, current: Any) -> bool:
     return pre_a > pre_b
 
 
-def _friendly_fetch_error(exc: Exception) -> str:
+def _friendly_fetch_error(exc: Exception, repo: str = "") -> str:
     if isinstance(exc, UpdateCheckError):
         return str(exc)
     if isinstance(exc, urllib.error.HTTPError):
         if exc.code == 404:
-            return "未找到发布信息（仓库还没有发布 Release）"
-        if exc.code in (403, 429):
-            return "更新服务访问受限或触发限流，请稍后再试"
-        return f"更新服务返回 HTTP {exc.code}"
+            target = f"仓库 {repo} " if repo else "仓库"
+            return (
+                f"未找到发布信息（HTTP 404）：{target}不存在、为私有仓库，或还没有发布 Release。"
+                "仓库公开并发布 Release 后，这里会自动显示新版本。"
+            )
+        if exc.code == 429:
+            return "请求过于频繁触发限流（HTTP 429）。请稍后重试；设置环境变量 VELLORA_GITHUB_TOKEN 可提高限额。"
+        if exc.code in (401, 403):
+            return (
+                "更新服务访问受限或触发限流（HTTP 403）：可能是 GitHub API 限流（未登录每小时 60 次），"
+                "或仓库为私有。请稍后重试；私有仓库请设置环境变量 VELLORA_GITHUB_TOKEN / GITHUB_TOKEN。"
+            )
+        return f"更新服务返回 HTTP {exc.code}，请稍后重试。"
     if isinstance(exc, urllib.error.URLError):
-        return "无法连接更新服务器，请检查网络后重试"
-    if isinstance(exc, TimeoutError):
-        return "检查更新超时，请稍后重试"
+        reason = _reason_text(getattr(exc, "reason", exc))
+        return (
+            f"无法连接更新服务器（{reason}）。请检查网络连接；若本机访问 GitHub 受限，"
+            "可设置环境变量 VELLORA_UPDATE_PROXY（如 http://127.0.0.1:7890）或 VELLORA_UPDATE_URL 镜像地址后重启重试。"
+        )
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "检查更新超时，请稍后重试；若长期超时可设置 VELLORA_UPDATE_PROXY 代理后重启。"
     if isinstance(exc, ValueError):
         return "更新服务器返回了无法识别的数据"
     return "检查更新失败，请稍后重试"
 
 
-def _default_fetch(url: str) -> dict[str, Any]:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": UPDATE_USER_AGENT,
-            "Accept": "application/vnd.github+json, application/json",
-        },
-        method="GET",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=8) as response:
-            raw = response.read(MAX_RELEASE_BYTES)
-    except TimeoutError as exc:
-        raise UpdateCheckError("检查更新超时，请稍后重试") from exc
-    try:
-        data = json.loads(raw.decode("utf-8", errors="replace"))
-    except ValueError as exc:
-        raise UpdateCheckError("更新服务器返回了无法识别的数据") from exc
-    if not isinstance(data, dict):
-        raise UpdateCheckError("更新服务器返回了无法识别的数据")
-    return data
+def _reason_text(reason: Any) -> str:
+    if isinstance(reason, socket.gaierror):
+        return "域名解析失败"
+    if isinstance(reason, ConnectionRefusedError):
+        return "连接被拒绝"
+    if isinstance(reason, ConnectionResetError):
+        return "连接被重置"
+    if isinstance(reason, ssl.SSLError):
+        return "TLS/SSL 握手失败"
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return "连接超时"
+    text = str(reason or "").strip()
+    return text[:100] if text else "网络不可用"
 
 
 def _download_url_allowed(url: str) -> bool:
@@ -132,12 +139,62 @@ class UpdateService:
         self.check_url = check_url or settings.update_check_url
         self.enabled = bool(settings.update_check_enabled)
         self.update_dir = Path(settings.update_dir)
-        self._fetcher: Fetcher = fetcher or _default_fetch
+        self._fetcher: Fetcher = fetcher or self._fetch_release
         self._lock = threading.RLock()
         self._last_result: dict[str, Any] | None = None
         self._last_checked_ts = 0.0
         self._download: dict[str, Any] = self._idle_download()
         self._download_thread: threading.Thread | None = None
+
+    # ---------- 网络请求（支持代理 / GitHub Token / 失败重试一次） ----------
+    def _build_opener(self) -> urllib.request.OpenerDirector:
+        proxy = (self.settings.update_proxy or "").strip()
+        if proxy:
+            return urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        return urllib.request.build_opener()
+
+    def _auth_headers(self) -> dict[str, str]:
+        token = (self.settings.github_token or "").strip()
+        headers = {
+            "User-Agent": UPDATE_USER_AGENT,
+            "Accept": "application/vnd.github+json, application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    def _fetch_release(self, url: str) -> dict[str, Any]:
+        request = urllib.request.Request(url, headers=self._auth_headers(), method="GET")
+        opener = self._build_opener()
+        raw = b""
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                with opener.open(request, timeout=10) as response:
+                    raw = response.read(MAX_RELEASE_BYTES)
+                break
+            except urllib.error.HTTPError as exc:
+                if 500 <= exc.code < 600 and attempt == 0:
+                    last_exc = exc
+                    time.sleep(0.6)
+                    continue
+                raise
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(0.6)
+                    continue
+                raise
+        else:  # pragma: no cover - 循环内必然 break 或 raise
+            raise last_exc or UpdateCheckError("检查更新失败，请稍后重试")
+        try:
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError as exc:
+            raise UpdateCheckError("更新服务器返回了无法识别的数据") from exc
+        if not isinstance(data, dict):
+            raise UpdateCheckError("更新服务器返回了无法识别的数据")
+        return data
 
     # ---------- 运行环境 ----------
     @property
@@ -190,6 +247,8 @@ class UpdateService:
             "mode": self.mode_label(),
             "platform": sys.platform,
             "updates_dir": str(self.update_dir),
+            "proxy_configured": bool((self.settings.update_proxy or "").strip()),
+            "token_configured": bool((self.settings.github_token or "").strip()),
             "last_check": last,
             "download": self.download_state(),
         }
@@ -225,7 +284,7 @@ class UpdateService:
             data = self._fetcher(self.check_url)
             result = self._parse_release(data)
         except Exception as exc:  # noqa: BLE001 - 统一转成用户可读错误
-            result = self._error(_friendly_fetch_error(exc))
+            result = self._error(_friendly_fetch_error(exc, self.repo))
         result["cached"] = False
         with self._lock:
             self._last_result = result
@@ -358,12 +417,13 @@ class UpdateService:
                 self._download["percent"] = round(min(100.0, self._download["downloaded"] * 100.0 / self._download["total"]), 1)
 
     def _download_worker(self, url: str, tmp_path: Path, final_path: Path, expected_total: int, version: str) -> None:
-        request = urllib.request.Request(url, headers={"User-Agent": UPDATE_USER_AGENT}, method="GET")
+        request = urllib.request.Request(url, headers={**self._auth_headers(), "Accept": "*/*"}, method="GET")
         downloaded = 0
         last_report = 0.0
         authoritative_total = expected_total
         try:
-            with urllib.request.urlopen(request, timeout=30) as response, open(tmp_path, "wb") as handle:
+            opener = self._build_opener()
+            with opener.open(request, timeout=30) as response, open(tmp_path, "wb") as handle:
                 try:
                     content_length = int(response.headers.get("Content-Length") or 0)
                 except (TypeError, ValueError):
@@ -397,11 +457,11 @@ class UpdateService:
                     tmp_path.unlink()
             except OSError:
                 pass
-            message = str(exc) if isinstance(exc, UpdateCheckError) else _friendly_fetch_error(exc)
+            message = str(exc) if isinstance(exc, UpdateCheckError) else _friendly_fetch_error(exc, self.repo)
             if isinstance(exc, urllib.error.HTTPError):
                 message = f"下载更新包失败：HTTP {exc.code}"
             elif isinstance(exc, urllib.error.URLError):
-                message = "下载更新包失败：无法连接下载地址"
+                message = f"下载更新包失败：无法连接下载地址（{_reason_text(getattr(exc, 'reason', exc))}）"
             self._update_progress(state="error", error=message or "下载失败")
 
     # ---------- 安装 ----------

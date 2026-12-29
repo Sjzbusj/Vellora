@@ -8,7 +8,7 @@ Vellora 是面向**皮卡及北美重卡外部改装件**跨境电商的本地�
 - 数据全部保存在本机 `data/products.db`，金额一律使用 `Decimal` 计算
 - 默认使用离线 **Mock 报告引擎**，不联网即可完整体验；在页面左侧 **「AI 设置」** 可直接填入 **OpenAI 兼容接口**（DeepSeek / Kimi / 通义 / OpenAI 等）或使用本机 **OpenCode CLI**，保存即生效，也支持环境变量
 - **Windows 单文件 exe** + **应用内检查更新**（展示每个版本的更新说明，由你选择更新）；**手机端自适应 / PWA**，同一 Wi-Fi 下手机浏览器即可使用
-- 90 个自动化测试（利润精度、加权评分、一票否决、导入校验、AI 报告、AI 本机设置、应用内更新、REST API）+ 浏览器端到端验证 + 打包 exe 自更新实测
+- 106 个自动化测试（利润精度、加权评分、一票否决、导入校验、AI 报告、AI 本机设置、AI 模型列表与连通性探测、应用内更新、REST API）+ 浏览器端到端验证 + 打包 exe 自更新实测
 - 仓库：<https://github.com/Sjzbusj/Vellora>
 
 ![总览](docs/screenshots/dashboard.png)
@@ -44,7 +44,7 @@ Vellora 是面向**皮卡及北美重卡外部改装件**跨境电商的本地�
 | Excel / CSV 导入 | 中文表头 34 列模板（含下拉校验与“填写说明”）；先预览校验再确认写入；错误精确到 Excel 行号、字段与原因；文件内/库内 SKU 重复校验；CSV 支持 UTF-8 / GBK |
 | Excel 导出 | 导入模板、汇总评分表（26 列 + 规则说明页）、单产品评分卡（评分卡 + 利润测算两页）；Markdown 报告下载 |
 | 规则中心 | 页面直接查看权重、决策阈值、8 项门槛、利润口径与 AI 引擎配置状态；规则来自 `rules/selection_rules.json`，重启生效 |
-| AI 设置（本机） | 页面直接配置默认引擎、OpenAI 兼容接口（地址 / 模型 / API Key / 超时）与 OpenCode CLI（可自动检测本机路径）；保存到本机 `data/ai_settings.json`（已 gitignore、0600），密钥只显示掩码、不回显不入日志；留空保留原密钥、可清除密钥或删除本机设置；保存即重建引擎、无需重启 |
+| AI 设置（本机） | 页面直接配置默认引擎、OpenAI 兼容接口（OpenRouter / DeepSeek / OpenAI / 通义预设，地址 / 模型 / API Key / 超时）与 OpenCode CLI（可自动检测本机路径）；**获取模型列表**（关键词筛选、显示每百万 tokens 价格、点选填入、自动预填推荐模型）与**测试连接**（校验 /models + 用当前模型做一次极小对话，提前发现 401/402/403 地区限制/404/429 等问题）；保存到本机 `ai_settings.json`（已 gitignore、0600），密钥只显示掩码、不回显不入日志；留空保留原密钥、可清除密钥或删除本机设置；保存即重建引擎、无需重启 |
 | 应用内更新 | 启动自动检查 + 侧边栏「检查更新」；弹窗对比当前版本与新版本，展示该版本更新说明（GitHub Release 正文），由用户选择「立即更新」「稍后提醒」或「暂不更新（跳过此版本）」；Windows 打包版带下载进度、校验后覆盖安装并自动重启（保留数据），源码模式给出「下载新版本」链接；失败/离线不影响其他功能 |
 | 打包与发布 | `scripts/build_exe.py` 一键构建单文件 `Vellora.exe`（PyInstaller；数据落用户目录，支持 `--lan` / `--port` / `--no-browser`）；GitHub Actions：`release.yml`（推送 `v*` 标签自动测试 + 构建 exe + SHA256SUMS + 以 CHANGELOG 段落为正文发布 Release）、`ci.yml`、`mobile.yml` |
 | 手机端（iPhone / Android） | 全站响应式 + PWA（`manifest.webmanifest`、`sw.js`、主屏幕图标、iOS 安全区）；`--lan` 局域网模式让同一 Wi-Fi 的手机直接访问并「添加到主屏幕」；`mobile/` 提供 Capacitor 壳工程与 Android / iOS 构建工作流 |
@@ -192,11 +192,13 @@ python -m venv .venv
 | 密钥安全 | API Key 保存后页面与接口只返回掩码（如 `sk-…7890`）；页面源码、接口响应、日志均不回显完整密钥；输入框留空表示不修改已保存的 Key；勾选「清除已保存的 API Key」或点「清除本机设置」可删除 |
 | 立即生效 | 保存后服务端重建引擎实例：默认引擎、可选列表与可用状态马上更新，无需重启 |
 | 默认引擎 | 「默认 AI 引擎」决定新报告默认用哪个；在单个产品的报告区仍可临时选择其他已配置的引擎 |
-| OpenAI 兼容接口 | 填接口地址（如 `https://api.deepseek.com/v1`）、模型名（如 `deepseek-chat`）、API Key 与超时；实际请求 `{地址}/chat/completions` |
+| OpenAI 兼容接口 | 填接口地址（支持 OpenRouter `https://openrouter.ai/api/v1`、DeepSeek、OpenAI、通义等，可用快捷预设一键填入）、模型名、API Key 与超时；实际请求 `{地址}/chat/completions` 与 `{地址}/models`。OpenRouter 的模型 ID 需带厂商前缀（如 `deepseek/deepseek-chat`、`openai/gpt-4o-mini`），部分模型有地区限制，点「测试连接」可提前发现 |
+| 获取模型列表 | 点「获取模型列表」向接口拉取可用模型（OpenRouter 约 460 个），可按关键词筛选、显示价格、点选填入；模型为空时会预填一个推荐模型，也可直接手动填写任意模型 ID |
+| 测试连接 | 不保存配置即可测试：先用 `/models` 验证地址与 Key，再用当前模型发送一次极小对话（最多 16 个输出 token）确认真能调用，返回耗时与上游提供方；错误给出中文原因（Key 无效、余额不足、地区受限、模型不存在、限流、超时等） |
 | OpenCode CLI | 页面会自动探测本机已安装的 OpenCode 路径（如 `…\ai.opencode.desktop\opencode-cli.exe`），点「使用这个路径」再保存即可；不需要填 Key，使用本机 OpenCode 的登录状态 |
-| 校验 | 地址须为 http(s) 且含主机名、工作目录必须存在、Key 不能含空白字符、超时 5–900 秒；校验失败在表单顶部逐字段列出，且不会改动已有文件 |
+| 校验 | 地址须为 http(s) 且含主机名、工作目录必须存在、Key 不能含空白字符、超时 5–900 秒；校验失败在表单顶部逐字段列出，且不会改动已有文件。默认引擎选为「OpenAI 兼容接口」但缺少地址 / 模型 / Key 时，页面会在保存前明确拦截（可先切回 Mock 保存其余字段）。打包版之前错误写入的 `_MEIxxxx` 临时工作目录会被自动识别并回落到用户数据目录，不再阻塞保存 |
 
-> 填错或模型不可用时：生成报告会先写入一条 `status=failed` 报告再弹出错误原因；改好配置后直接重试即可，成功与失败记录都会保留。
+> 选模型前建议先点一次「测试连接」；生成报告若仍失败（例如模型被地区限制、输出无法解析为 JSON），会先写入一条 `status=failed` 报告再弹出错误原因；改配置（换模型 / 调大超时）后点失败报告上的「重试生成」即可，成功与失败记录都会保留。
 
 ### 方式一：OpenAI 兼容接口（环境变量）
 
@@ -236,10 +238,15 @@ set OPENCODE_WORKDIR=D:\path\to\project
   - **立即更新**（Windows 打包版）：显示下载进度 → 下载完成后「重启并安装更新」→ 软件自动退出、用新 exe 覆盖原位置并重启（数据保留）→ 原页面检测到新版本号后自动刷新；
   - **稍后提醒**：本次不更新；**暂不更新（跳过此版本）**：记住该版本，之后不再提示（仍可手动「检查更新」重新查看）；
   - **源码运行 / 非 Windows 打包**：显示「下载新版本」链接与说明（手动下载替换），同样可查看更新说明与选择跳过。
-- 检查失败（离线、GitHub 不可达、仓库还没有 Release）只在弹窗里给出原因与「重试」，不影响其他功能；`VELLORA_UPDATE_CHECK=0` 可整体关闭检查。
+- 检查失败只在弹窗里给出具体原因与「重试」「发布页面」入口，不影响其他功能；失败信息区分：**404**（仓库不存在 / 私有 / 还没有发布 Release）、**限流 403/429**（未登录 GitHub API 每小时 60 次）、**网络不可达**（附原因：域名解析失败 / 连接被拒绝 / 超时 / TLS 失败）。
+- 本机访问 GitHub 受限时，可设置 `VELLORA_UPDATE_PROXY`（如 `http://127.0.0.1:7890`）走代理，或 `VELLORA_UPDATE_URL` 指向内网镜像；仓库为私有或想提高限流额度时设置 `VELLORA_GITHUB_TOKEN`（只读权限即可）。请求失败会自动重试一次。
 - 更新源默认 `https://api.github.com/repos/Sjzbusj/Vellora/releases/latest`，可用 `VELLORA_UPDATE_URL` 指向内网镜像（同结构 JSON）。
 
 ![软件更新弹窗：当前版本 → 新版本、更新说明、选择更新/跳过](docs/screenshots/update-modal.png)
+
+检查失败时会给出具体原因与解决办法（下图：仓库尚未发布 Release 时的 404 诊断与代理 / Token 提示）：
+
+![更新检查失败诊断](docs/screenshots/update-error.png)
 
 ### 发版步骤（每个版本都要写「更新了啥」）
 
@@ -283,6 +290,8 @@ set OPENCODE_WORKDIR=D:\path\to\project
 | `VELLORA_UPDATE_URL` | GitHub `releases/latest` API | 检查更新的 Release JSON 地址（内网镜像 / 测试用） |
 | `VELLORA_UPDATE_CHECK` | `1` | 设为 `0` 关闭应用内检查更新 |
 | `VELLORA_UPDATE_DIR` | `<数据目录>/updates` | 更新包下载与安装脚本目录 |
+| `VELLORA_UPDATE_PROXY` | 空（沿用系统代理） | 检查更新与下载安装包时使用的 HTTP(S) 代理，如 `http://127.0.0.1:7890` |
+| `VELLORA_GITHUB_TOKEN` / `GITHUB_TOKEN` | 空 | 访问 GitHub API 的只读 Token（私有仓库或提高 60 次/小时限流）；不会写入日志或返回给前端 |
 
 打包版（exe）首次运行时数据目录为 `%LOCALAPPDATA%\Vellora`（`products.db`、`templates/`、`exports/`、`ai_settings.json`、`updates/`）；想做成便携版可设置 `VELLORA_DATA_DIR` 指向 exe 同目录下的 `data`。
 
@@ -307,7 +316,8 @@ set OPENCODE_WORKDIR=D:\path\to\project
 | `backend/tests/test_import_export.py` | 模板结构、预览不落库、错误行号/字段/原因、缺列拒绝、可选列省略、文件内与库内 SKU 重复、部分导入批次、CSV UTF-8/GBK、导出文件可被 openpyxl 复读 |
 | `backend/tests/test_ai_reports.py` | Mock 报告 9 章节、结构化字段、确定性字段覆盖 AI 篡改、上下文完整性、Provider 失败留痕与重试、密钥不泄露、JSON 提取、文本字段校验 |
 | `backend/tests/test_ai_settings.py` | 默认视图与掩码、保存写入、留空保留密钥、清除密钥、重置删除文件、环境变量回落优先级、损坏/非法配置忽略、语义与 Pydantic 校验、OpenCode 路径探测、引擎刷新保留自定义 Provider |
-| `backend/tests/test_update.py` | 版本号解析与比较、更新检查（本地模拟 Release：可用 / 最新 / 404 / 403 / 草稿 / 非法 tag / 禁用 / 缓存与强制刷新）、exe 资产挑选、下载进度与完整性、源码模式与打包模式安装校验、版本变化复位、`/api/update/*` 与 `/api/system/info` 接口 |
+| `backend/tests/test_ai_probe.py` | 模型列表归一化与价格换算、401/404/网络错误提示且不回显密钥、OpenRouter 请求头、OpenAI 兼容 Provider 正常 / 401 / 429 / 错误体 / 空响应、OpenCode 探测、`/api/ai/models` 与 `/api/ai/test`（含地区限制 403 拦截）、失效工作目录自动回落与仍拒绝手动无效路径 |
+| `backend/tests/test_update.py` | 版本号解析与比较、更新检查（本地模拟 Release：可用 / 最新 / 404 / 403 / 草稿 / 非法 tag / 禁用 / 缓存与强制刷新；测试版本跟随 `VERSION` 自动递增）、exe 资产挑选、下载进度与完整性、源码模式与打包模式安装校验、版本变化复位、默认 urllib 抓取路径、代理 / Token 信息不回显、`/api/update/*` 与 `/api/system/info` 接口 |
 | `backend/tests/test_api.py` | 健康检查/元数据/规则/总览、产品全生命周期与快照累加、中文校验错误、409 冲突、筛选搜索分页、AI 报告接口、导入导出接口、PWA（manifest / sw / 图标）、OpenAPI |
 
 另外用 Playwright + 系统 Chrome 做过真实浏览器端到端验证：主流程（总览、筛选、新增/编辑/删除、详情、重新计算、生成与下载报告、导出评分卡/评分表、导入预览、规则中心、移动端布局、控制台无报错）、分页与 Excel/CSV 导入提交、AI 设置全链路（保存配置 → 密钥掩码 → 用页面配置的接口经本地模拟模型真实生成 9 章报告 → 清除密钥 → 删除本机设置），以及**应用内更新全链路**（模拟 GitHub Release：自动检查 → 新版本提示 → 更新说明弹窗 → 跳过此版本 → 已是最新 / 检查失败 / 无安装包场景）。
@@ -347,7 +357,7 @@ set OPENCODE_WORKDIR=D:\path\to\project
 │   │   ├── repositories/         # SQLite 读写（产品、评分、报告、导入批次）
 │   │   ├── models/entities.py    # GateResult / DimensionResult / ProfitResult / ScoreResult
 │   │   ├── schemas/              # Pydantic v2 模型与校验（product / ai / update）
-│   │   ├── ai/                   # base / prompting / parsing / renderer / mock / openai / opencode
+│   │   ├── ai/                   # base / prompting / parsing / renderer / probe / mock / openai / opencode
 │   │   └── static/               # index.html / styles.css / app.js / favicon.png / brand/ / icons/ / manifest.webmanifest / sw.js
 │   └── tests/                    # pytest 测试与夹具
 ├── scripts/
@@ -371,7 +381,7 @@ set OPENCODE_WORKDIR=D:\path\to\project
 - **AI 配置与密钥**：原始约束是“密钥只从环境变量读取”；为便于在页面手动接入，现允许通过「AI 设置」保存到本机 `data/ai_settings.json`（已 gitignore、权限 0600、接口只返回掩码、不写日志）。密钥仍不得出现在代码、文档、仓库、数据库或日志中；多人或公网场景建议只用环境变量，并限制该文件访问权限。
 - **品牌与命名**：软件名 **Vellora**（跨境选品工作台）。界面侧边栏使用深色底专用 logo（`backend/app/static/brand/vellora-logo-light.png`，由 `scripts/build_brand_assets.py` 把原图藏蓝替换为暖白、保留亮绿箭头），页签图标为 `backend/app/static/favicon.png`；Logo 源图为 `brand/vellora-logo-source.jpg`，替换品牌素材后重跑该脚本即可。
 - **单机单用户**：无登录与权限模型（方案中的“多人权限/操作日志”属于后续阶段）；默认只监听 `127.0.0.1`，请勿直接暴露到公网。
-- **应用内更新**：更新源固定为 `https://api.github.com/repos/Sjzbusj/Vellora/releases/latest`（可用 `VELLORA_UPDATE_URL` 换镜像）；只下载最近一次检查结果里的安装包链接，且只允许 https / 本机回环地址；源码运行只能跳转下载，不自动替换文件。Windows 打包版更新前会校验 exe 魔数（`MZ`），安装脚本与诊断日志在数据目录 `updates/` 下。
+- **应用内更新**：更新源默认 `https://api.github.com/repos/Sjzbusj/Vellora/releases/latest`（可用 `VELLORA_UPDATE_URL` 换镜像、`VELLORA_UPDATE_PROXY` 走代理、`VELLORA_GITHUB_TOKEN` 访问私有仓库或提高限额）；只下载最近一次检查结果里的安装包链接，且只允许 https / 本机回环地址；源码运行只能跳转下载，不自动替换文件。Windows 打包版更新前会校验 exe 魔数（`MZ`），安装脚本与诊断日志在数据目录 `updates/` 下。
 - **移动端**：Web / PWA 适配（响应式 + manifest + Service Worker 外壳 + 主屏幕图标）为本机可验证的主路径；`mobile/` 的 Capacitor 壳与 `.github/workflows/mobile.yml` 为原生安装包脚手架，依赖 GitHub 的 macOS / Android 运行环境，本机未实际构建 APK / IPA；正式上架需自备签名证书。
 - **AI 报告为辅助决策**：报告中明确声明数字来自规则引擎、市场数据未经核实；不构成投资或采购建议。
 

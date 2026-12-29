@@ -130,13 +130,20 @@ class AISettingsService:
         if provider not in PROVIDERS:
             provider = base.ai_provider if base.ai_provider in PROVIDERS else "mock"
 
+        fallback_workdir = base.opencode_workdir
+        if not fallback_workdir.is_dir():
+            fallback_workdir = base.data_dir
+
         workdir_text = raw.get("opencode_workdir") or ""
+        workdir = fallback_workdir
         if workdir_text:
-            workdir = Path(workdir_text).expanduser()
-            if not workdir.is_absolute():
-                workdir = (base.base_dir / workdir).resolve()
-        else:
-            workdir = base.opencode_workdir
+            candidate = Path(workdir_text).expanduser()
+            if not candidate.is_absolute():
+                candidate = (base.base_dir / candidate).resolve()
+            # 旧版本打包版可能把默认工作目录写成了 _MEIxxxx 临时解包目录（退出后即被删除）；
+            # 失效的已保存路径自动回落到当前有效的默认目录，避免保存校验永远失败。
+            if candidate.is_dir():
+                workdir = candidate
 
         return replace(
             base,

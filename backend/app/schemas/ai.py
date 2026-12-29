@@ -97,6 +97,47 @@ class AISettingsPublic(BaseModel):
     engines: list[ProviderHealth] = []
 
 
+class AIModelInfo(BaseModel):
+    id: str
+    name: str = ""
+    context_length: int | None = None
+    prompt_usd_per_m: str = ""
+    completion_usd_per_m: str = ""
+
+
+class AIModelsRequest(BaseModel):
+    """拉取远程模型列表；base_url / api_key 留空时使用当前生效配置（不上传/不回显已保存密钥）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    base_url: str = Field(default="", max_length=500)
+    api_key: str | None = Field(default=None, max_length=500)
+
+
+class AIModelsResult(BaseModel):
+    base_url: str
+    count: int
+    models: list[AIModelInfo] = []
+
+
+class AITestRequest(BaseModel):
+    """测试引擎连通性：openai / opencode 段留空字段时回落到当前已保存/环境变量配置。"""
+
+    model_config = ConfigDict(extra="forbid")
+    provider: Literal["mock", "openai_compatible", "opencode"] = "mock"
+    openai: AISettingsOpenAI | None = None
+    opencode: AISettingsOpenCode | None = None
+
+
+class AITestResult(BaseModel):
+    ok: bool
+    provider: str
+    message: str
+    latency_ms: int = 0
+    model: str = ""
+    models_count: int = 0
+    detail: dict[str, Any] = {}
+
+
 class ImportErrorItem(BaseModel):
     row: int
     sku: str = ""
