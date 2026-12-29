@@ -1,0 +1,2 @@
+# 仅打包 Windows exe 时需要（GitHub Actions 的 release 工作流会自动安装）
+pyinstaller>=6.10,<7

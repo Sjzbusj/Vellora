@@ -1,0 +1,23 @@
+{
+  "name": "vellora-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vellora 的 iPhone / Android 壳应用（Capacitor WebView，加载你的 Vellora 服务地址）",
+  "scripts": {
+    "sync:web": "node scripts/sync-web.mjs",
+    "add:android": "npx cap add android",
+    "add:ios": "npx cap add ios",
+    "sync": "npm run sync:web && npx cap sync",
+    "open:android": "npx cap open android",
+    "open:ios": "npx cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/ios": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0",
+    "typescript": "^5.6.0"
+  }
+}

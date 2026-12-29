@@ -1,0 +1,93 @@
+name: Mobile builds (Android / iOS)
+
+# 说明：
+#   - 在 Actions 页面手动运行本工作流并填写 server_url（手机要连接的 Vellora 服务地址，例如
+#     同一 Wi-Fi 下电脑的 http://192.168.1.20:8000，或已部署的 https 地址），即可下载：
+#       * Vellora-android-debug-apk（调试签名 APK，可直接安装）
+#       * Vellora-ios-simulator（iOS 模拟器包，未签名；上架请配置签名证书后自行 archive）
+#   - 本工作流依赖 Node/npm 拉取 Capacitor 依赖；首次运行较慢。仅本机验证过 Web/PWA 部分，
+#     原生构建流程需要 GitHub Actions 的 macOS / Android 环境，如遇依赖版本差异请按日志调整 mobile/package.json。
+#   - 仅想给 App Store / Play 做正式签名包时，需要自备证书与签名配置（见 mobile/README.md）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "移动端连接的 Vellora 服务地址（http://<电脑局域网IP>:8000 或 https://你的域名）"
+        required: true
+        default: "http://localhost:8000"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Sync web assets
+        run: npm run sync:web
+      - name: Add Android platform
+        run: npx cap add android
+      - name: Sync Capacitor
+        env:
+          VELLORA_MOBILE_SERVER_URL: ${{ github.event.inputs.server_url || 'http://localhost:8000' }}
+        run: npx cap sync android
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vellora-android-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+
+  ios:
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Sync web assets
+        run: npm run sync:web
+      - name: Add iOS platform
+        run: npx cap add ios
+      - name: Sync Capacitor
+        env:
+          VELLORA_MOBILE_SERVER_URL: ${{ github.event.inputs.server_url || 'http://localhost:8000' }}
+        run: npx cap sync ios
+      - name: Build for iOS Simulator (unsigned)
+        run: |
+          cd ios/App
+          xcodebuild -project App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -25
+      - name: Package simulator app
+        run: |
+          cd ios/App/build/Build/Products/Debug-iphonesimulator
+          zip -r -q "$GITHUB_WORKSPACE/Vellora-ios-simulator.zip" App.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vellora-ios-simulator
+          path: Vellora-ios-simulator.zip

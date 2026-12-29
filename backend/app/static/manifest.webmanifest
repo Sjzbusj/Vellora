@@ -1,0 +1,18 @@
+{
+  "name": "Vellora 跨境选品工作台",
+  "short_name": "Vellora",
+  "description": "Vellora：本地优先的跨境电商选品软件——硬性门槛、八维评分、Decimal 利润测算、Excel 导入导出与 AI 选品报告。",
+  "lang": "zh-CN",
+  "id": "/",
+  "start_url": "/#/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f3ef",
+  "theme_color": "#10212c",
+  "icons": [
+    { "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

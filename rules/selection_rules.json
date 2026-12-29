@@ -1,0 +1,71 @@
+{
+  "version": "1.0.0",
+  "currency": "USD",
+  "default_country": "US",
+  "weights": {
+    "demand": 0.2,
+    "competition": 0.18,
+    "profit": 0.18,
+    "supply_chain": 0.12,
+    "logistics": 0.1,
+    "compliance": 0.1,
+    "after_sales": 0.08,
+    "growth": 0.04
+  },
+  "ratings": {
+    "min": 1,
+    "max": 5,
+    "gate_min": 3
+  },
+  "decision_thresholds": {
+    "key_development": 80,
+    "small_batch_test": 65,
+    "watch": 50
+  },
+  "hard_gates": [
+    {
+      "code": "stable_demand",
+      "name": "真实稳定需求",
+      "description": "已有可验证的需求证据，且需求强度评分不低于 3 分。"
+    },
+    {
+      "code": "competition_enterable",
+      "name": "竞争可进入",
+      "description": "竞争机会评分不低于 3 分，不处于无法切入的垄断或极端红海。"
+    },
+    {
+      "code": "profit_meets_minimum",
+      "name": "利润达到底线",
+      "description": "按当前成本与定价测算，净利率不低于最低净利率要求。"
+    },
+    {
+      "code": "supply_chain_stable",
+      "name": "供应链稳定",
+      "description": "供应链评分不低于 3 分，供应、交期与品质可控。"
+    },
+    {
+      "code": "logistics_suitable",
+      "name": "物流仓储适配",
+      "description": "物流评分不低于 3 分，重量、体积、破损与仓配方式可接受。"
+    },
+    {
+      "code": "compliance_low_risk",
+      "name": "合规风险低",
+      "description": "合规安全评分不低于 3 分，认证、专利、商标与监管风险可控。"
+    },
+    {
+      "code": "after_sales_manageable",
+      "name": "售后风险可控",
+      "description": "售后可控评分不低于 3 分，退货、安装与客诉风险可管理。"
+    },
+    {
+      "code": "platform_matched",
+      "name": "平台和模式匹配",
+      "description": "产品与目标平台、履约模式及店铺定位匹配。"
+    }
+  ],
+  "profit": {
+    "minimum_net_margin": 0.15,
+    "target_net_margin": 0.25
+  }
+}

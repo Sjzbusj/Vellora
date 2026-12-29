@@ -1,0 +1,70 @@
+name: Release (Windows exe)
+
+# 发版流程：
+#   1) 修改 backend/app/version.py 的 VERSION 与 CHANGELOG.md 对应版本段落并提交
+#   2) git tag vX.Y.Z && git push origin main --tags
+#   3) 本工作流在 Windows runner 上运行测试、构建 exe、生成校验文件并创建 GitHub Release
+#      Release 正文 = CHANGELOG 里该版本的更新说明（软件内「检查更新」弹窗会原样显示）
+# 也可在 Actions 页面手动触发 workflow_dispatch 并填写 tag。
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag（例如 v1.0.1，必须与 backend/app/version.py 中 VERSION 一致）"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-build.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Build Windows exe
+        run: python scripts/build_exe.py
+
+      - name: Verify tag matches version and build release notes
+        shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          python scripts/release_notes.py "$TAG" --output release_notes.md
+          ls -la dist
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum Vellora-v*-win-x64.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Vellora ${{ github.event.inputs.tag || github.ref_name }}
+          body_path: release_notes.md
+          draft: false
+          prerelease: false
+          files: |
+            dist/Vellora-v*-win-x64.exe
+            dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

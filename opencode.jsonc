@@ -1,0 +1,41 @@
+// OpenCode 配置示例（可选）。
+// 说明：OpenCode 各版本字段可能略有差异，请以你本机 `opencode --version` 对应的官方文档为准；
+// 若字段不被识别，可只保留 "instructions"，或直接依赖 AGENTS.md 与 .opencode/skills 的自动发现。
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // 项目级说明文件：OpenCode 会在会话中优先读取
+  "instructions": [
+    "AGENTS.md",
+    "docs/architecture.md"
+  ],
+
+  // 项目技能目录：包含 product-selection 技能（口径、工作流、代码要求）
+  "skills": [
+    "./.opencode/skills"
+  ],
+
+  // 如需把选品能力暴露给 OpenCode 工具调用，可在此登记本地 MCP Server（当前仓库未内置 MCP Server，
+  // 可基于 backend/app 的服务层自行封装后启用；注意仅允许访问本项目数据库，不要写入任何密钥）。
+  // "mcp": {
+  //   "servers": {
+  //     "product-selector": {
+  //       "type": "local",
+  //       "command": [".venv\\Scripts\\python.exe", "-m", "your_mcp_module"],
+  //       "cwd": ".",
+  //       "environment": {
+  //         "DATABASE_PATH": "data/products.db"
+  //       }
+  //     }
+  //   }
+  // },
+
+  // 权限示例：允许读取技能；对可能写入数据的工具调用改为询问
+  "permissions": [
+    {
+      "action": "skill",
+      "resource": "product-selection",
+      "effect": "allow"
+    }
+  ]
+}

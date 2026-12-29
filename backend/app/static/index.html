@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Vellora 跨境选品工作台：本地优先的跨境电商选品软件——硬性门槛、八维评分、Decimal 利润测算、Excel 导入导出与 AI 选品报告。">
+  <meta name="application-name" content="Vellora">
+  <meta name="theme-color" content="#10212c">
+  <!-- PWA / 手机主屏幕（iPhone 与 Android 均可「添加到主屏幕」以独立窗口运行） -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Vellora">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Vellora · 跨境电商选品工作台</title>
+  <link rel="icon" href="/static/favicon.png" type="image/png">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="侧边导航">
+      <a class="brand" href="#/dashboard" aria-label="Vellora 选品工作台首页">
+        <img class="brand-logo" src="/static/brand/vellora-logo-light.png" alt="Vellora" width="166" height="42">
+        <span class="brand-tagline">跨境选品工作台 · SELECTION OPS</span>
+      </a>
+
+      <div class="nav-label">工作台</div>
+      <nav class="nav" aria-label="主导航">
+        <a class="nav-item" data-nav="dashboard" href="#/dashboard">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          </span>
+          <span>总览</span>
+        </a>
+        <a class="nav-item" data-nav="products" href="#/products">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5V8Z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/></svg>
+          </span>
+          <span>产品库</span>
+          <span class="nav-count" id="nav-product-count">—</span>
+        </a>
+        <a class="nav-item" data-nav="import" href="#/import">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+          </span>
+          <span>Excel 导入</span>
+        </a>
+        <a class="nav-item" data-nav="rules" href="#/rules">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg>
+          </span>
+          <span>规则中心</span>
+        </a>
+        <a class="nav-item" data-nav="ai-settings" href="#/ai-settings">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3.2"/></svg>
+          </span>
+          <span>AI 设置</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-note">
+        <span class="sidebar-note-mark" aria-hidden="true"></span>
+        <span>本地优先 · 数据保存在本机 SQLite，<br>金额计算全部使用 Decimal。</span>
+      </div>
+
+      <div class="sidebar-foot">
+        <div class="ai-card">
+          <div class="ai-card-head">
+            <span class="dot" id="shell-ai-dot"></span>
+            <span class="ai-card-title">AI 分析引擎</span>
+            <span class="ai-card-tag" id="shell-ai-tag">—</span>
+          </div>
+          <div class="ai-card-text" id="shell-ai-text">正在读取引擎状态…</div>
+        </div>
+        <div class="sidebar-meta">
+          <span>规则版本</span>
+          <span id="shell-rules-version">—</span>
+        </div>
+        <button type="button" class="sidebar-update" id="shell-update-btn" aria-label="检查软件更新" title="检查软件更新">
+          <span class="sidebar-update-dot" id="shell-update-dot" hidden></span>
+          <span class="sidebar-update-ver" id="shell-app-version">Vellora</span>
+          <span class="sidebar-update-label" id="shell-update-label">检查更新</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <main class="view" id="view" tabindex="-1">
+        <div class="loading-page">
+          <div class="skeleton" style="width:180px;height:14px"></div>
+          <div class="skeleton" style="width:320px;height:34px;margin-top:14px"></div>
+          <div class="skeleton" style="width:100%;height:180px;margin-top:28px;border-radius:16px"></div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="false"></div>
+  <div id="modal-root"></div>
+  <noscript>
+    <div style="padding:24px;font-family:sans-serif">需要启用 JavaScript 才能使用 Vellora 选品工作台。</div>
+  </noscript>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

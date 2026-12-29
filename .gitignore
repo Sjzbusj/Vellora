@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# 本地数据（数据库、导出、上传、本机 AI 设置、更新下载缓存）
+data/products.db
+data/products.db-*
+data/exports/*
+data/templates/*
+!data/exports/.gitkeep
+!data/templates/.gitkeep
+# 页面「AI 设置」保存的本机配置（可能含 API Key），绝不提交
+data/ai_settings.json
+data/ai_settings.json.tmp
+# 应用内更新下载的安装包与日志
+data/updates/
+
+# 打包产物
+dist/
+build/
+release_notes.md
+
+# 移动端壳工程（node_modules 与 cap add 生成的平台目录均为构建期产物）
+mobile/node_modules/
+mobile/www/
+mobile/android/
+mobile/ios/
+
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# 工具缓存
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# AI 助手工作区日志（不属于软件代码）
+.workbuddy/
+
+# 预览面板生成的元数据文件
+*.miora

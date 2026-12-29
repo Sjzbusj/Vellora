@@ -1,0 +1,12 @@
+fastapi>=0.115,<1.0
+uvicorn>=0.30,<1.0
+openpyxl>=3.1,<4
+python-multipart>=0.0.9
+pydantic>=2.7,<3
+
+# 测试依赖
+pytest>=8
+httpx>=0.27
+
+# 仅重新生成品牌 logo 素材（scripts/build_brand_assets.py）时需要；运行软件本身不需要
+# pillow>=10
