@@ -391,3 +391,179 @@ def test_probe_chat_payload_is_minimal(openai_server: MockOpenAIServer):
     assert body["model"] == "openai/gpt-4o-mini"
     assert body["max_tokens"] == 16
     assert sent["headers"]["authorization"] == f"Bearer {API_KEY}"
+
+
+# ---------- 网络代理、重试与免费模型限流提示（1.0.2） ----------
+
+def test_fetch_models_falls_back_to_direct_when_proxy_is_unreachable(openai_server: MockOpenAIServer):
+    # 本机代理未启动时代理应快速回退直连，而不是整条链路不可用
+    models = fetch_remote_models(openai_server.base_url, API_KEY, proxy="http://127.0.0.1:9", timeout=5)
+    assert len(models) == 3
+    assert [m["id"] for m in models] == ["deepseek/deepseek-chat", "free/test-model", "openai/gpt-4o-mini"]
+
+
+def test_network_error_message_suggests_ai_proxy_setting():
+    with pytest.raises(ProviderError) as exc:
+        fetch_remote_models("http://127.0.0.1:1/v1", "sk-any-key-1234567890", timeout=3)
+    msg = exc.value.message
+    assert "无法连接模型接口" in msg
+    assert "AI 设置" in msg and "网络代理" in msg
+
+
+def test_free_model_429_message_suggests_paid_model(openai_server: MockOpenAIServer):
+    from backend.app.ai.probe import probe_chat
+
+    openai_server.chat_status = 429
+    with pytest.raises(ProviderError) as exc:
+        probe_chat(openai_server.base_url, API_KEY, "google/gemma-4-31b-it:free")
+    msg = exc.value.message
+    assert "请求过于频繁" in msg
+    assert "免费模型" in msg and "deepseek/deepseek-chat" in msg
+
+    with pytest.raises(ProviderError) as exc2:
+        probe_chat(openai_server.base_url, API_KEY, "deepseek/deepseek-chat")
+    assert "请求过于频繁" in exc2.value.message
+    assert "免费模型" not in exc2.value.message
+
+
+def test_ai_proxy_setting_is_normalized_validated_and_persisted(openai_server: MockOpenAIServer, tmp_path: Path):
+    settings = make_settings(tmp_path, ai_base_url=openai_server.base_url, ai_provider="mock")
+    with TestClient(create_app(settings)) as client:
+        body = client.get("/api/ai/settings").json()
+        assert body["ai_proxy"] == ""
+        assert isinstance(body["detected"].get("proxies"), list)
+
+        bad = client.put("/api/ai/settings", json={
+            "provider": "mock",
+            "ai_proxy": "socks5://127.0.0.1:7890",
+            "openai": {"base_url": "", "model": "", "api_key": "", "clear_api_key": False, "timeout_seconds": 90},
+            "opencode": {"command": "", "model": "", "agent": "", "workdir": "", "timeout_seconds": 120},
+        })
+        assert bad.status_code == 422
+        assert any(e["field"] == "ai_proxy" and "http" in e["message"] for e in bad.json()["errors"])
+
+        no_port = client.put("/api/ai/settings", json={
+            "provider": "mock",
+            "ai_proxy": "http://127.0.0.1",
+            "openai": {"base_url": "", "model": "", "api_key": "", "clear_api_key": False, "timeout_seconds": 90},
+            "opencode": {"command": "", "model": "", "agent": "", "workdir": "", "timeout_seconds": 120},
+        })
+        assert no_port.status_code == 422
+        assert any(e["field"] == "ai_proxy" and "端口" in e["message"] for e in no_port.json()["errors"])
+
+        # 省略协议自动补 http://
+        ok = client.put("/api/ai/settings", json={
+            "provider": "mock",
+            "ai_proxy": "127.0.0.1:7897",
+            "openai": {"base_url": "", "model": "", "api_key": "", "clear_api_key": False, "timeout_seconds": 90},
+            "opencode": {"command": "", "model": "", "agent": "", "workdir": "", "timeout_seconds": 120},
+        })
+        assert ok.status_code == 200 and ok.json()["ai_proxy"] == "http://127.0.0.1:7897"
+        saved = json.loads(settings.ai_settings_path.read_text(encoding="utf-8"))
+        assert saved["ai_proxy"] == "http://127.0.0.1:7897"
+
+        # 清空代理
+        cleared = client.put("/api/ai/settings", json={
+            "provider": "mock",
+            "ai_proxy": "",
+            "openai": {"base_url": "", "model": "", "api_key": "", "clear_api_key": False, "timeout_seconds": 90},
+            "opencode": {"command": "", "model": "", "agent": "", "workdir": "", "timeout_seconds": 120},
+        })
+        assert cleared.status_code == 200 and cleared.json()["ai_proxy"] == ""
+
+
+def test_ai_test_with_unreachable_proxy_falls_back_direct(openai_server: MockOpenAIServer, tmp_path: Path):
+    settings = make_settings(tmp_path, ai_base_url=openai_server.base_url, ai_provider="openai_compatible",
+                             ai_model="openai/gpt-4o-mini", ai_api_key=API_KEY)
+    with TestClient(create_app(settings)) as client:
+        res = client.post("/api/ai/test", json={"provider": "openai_compatible", "ai_proxy": "http://127.0.0.1:9"}).json()
+    assert res["ok"] is True, res
+    assert res["detail"].get("chat_ok") is True
+
+
+# ---------- 网络代理、重试与免费模型限流提示（1.0.2） ----------
+
+def test_fetch_models_falls_back_to_direct_when_proxy_is_unreachable(openai_server: MockOpenAIServer):
+    # 本机代理未启动时代理应快速回退直连，而不是整条链路不可用
+    models = fetch_remote_models(openai_server.base_url, API_KEY, proxy="http://127.0.0.1:9", timeout=5)
+    assert len(models) == 3
+    assert [m["id"] for m in models] == ["deepseek/deepseek-chat", "free/test-model", "openai/gpt-4o-mini"]
+
+
+def test_network_error_message_suggests_ai_proxy_setting():
+    with pytest.raises(ProviderError) as exc:
+        fetch_remote_models("http://127.0.0.1:1/v1", "sk-any-key-1234567890", timeout=3)
+    msg = exc.value.message
+    assert "无法连接模型接口" in msg
+    assert "AI 设置" in msg and "网络代理" in msg
+
+
+def test_free_model_429_message_suggests_paid_model(openai_server: MockOpenAIServer):
+    from backend.app.ai.probe import probe_chat
+
+    openai_server.chat_status = 429
+    with pytest.raises(ProviderError) as exc:
+        probe_chat(openai_server.base_url, API_KEY, "google/gemma-4-31b-it:free")
+    msg = exc.value.message
+    assert "请求过于频繁" in msg
+    assert "免费模型" in msg and "deepseek/deepseek-chat" in msg
+
+    with pytest.raises(ProviderError) as exc2:
+        probe_chat(openai_server.base_url, API_KEY, "deepseek/deepseek-chat")
+    assert "请求过于频繁" in exc2.value.message
+    assert "免费模型" not in exc2.value.message
+
+
+def test_ai_proxy_setting_is_normalized_validated_and_persisted(openai_server: MockOpenAIServer, tmp_path: Path):
+    settings = make_settings(tmp_path, ai_base_url=openai_server.base_url, ai_provider="mock")
+    with TestClient(create_app(settings)) as client:
+        body = client.get("/api/ai/settings").json()
+        assert body["ai_proxy"] == ""
+        assert isinstance(body["detected"].get("proxies"), list)
+
+        bad = client.put("/api/ai/settings", json={
+            "provider": "mock",
+            "ai_proxy": "socks5://127.0.0.1:7890",
+            "openai": {"base_url": "", "model": "", "api_key": "", "clear_api_key": False, "timeout_seconds": 90},
+            "opencode": {"command": "", "model": "", "agent": "", "workdir": "", "timeout_seconds": 120},
+        })
+        assert bad.status_code == 422
+        assert any(e["field"] == "ai_proxy" and "http" in e["message"] for e in bad.json()["errors"])
+
+        no_port = client.put("/api/ai/settings", json={
+            "provider": "mock",
+            "ai_proxy": "http://127.0.0.1",
+            "openai": {"base_url": "", "model": "", "api_key": "", "clear_api_key": False, "timeout_seconds": 90},
+            "opencode": {"command": "", "model": "", "agent": "", "workdir": "", "timeout_seconds": 120},
+        })
+        assert no_port.status_code == 422
+        assert any(e["field"] == "ai_proxy" and "端口" in e["message"] for e in no_port.json()["errors"])
+
+        # 省略协议自动补 http://
+        ok = client.put("/api/ai/settings", json={
+            "provider": "mock",
+            "ai_proxy": "127.0.0.1:7897",
+            "openai": {"base_url": "", "model": "", "api_key": "", "clear_api_key": False, "timeout_seconds": 90},
+            "opencode": {"command": "", "model": "", "agent": "", "workdir": "", "timeout_seconds": 120},
+        })
+        assert ok.status_code == 200 and ok.json()["ai_proxy"] == "http://127.0.0.1:7897"
+        saved = json.loads(settings.ai_settings_path.read_text(encoding="utf-8"))
+        assert saved["ai_proxy"] == "http://127.0.0.1:7897"
+
+        # 清空代理
+        cleared = client.put("/api/ai/settings", json={
+            "provider": "mock",
+            "ai_proxy": "",
+            "openai": {"base_url": "", "model": "", "api_key": "", "clear_api_key": False, "timeout_seconds": 90},
+            "opencode": {"command": "", "model": "", "agent": "", "workdir": "", "timeout_seconds": 120},
+        })
+        assert cleared.status_code == 200 and cleared.json()["ai_proxy"] == ""
+
+
+def test_ai_test_with_unreachable_proxy_falls_back_direct(openai_server: MockOpenAIServer, tmp_path: Path):
+    settings = make_settings(tmp_path, ai_base_url=openai_server.base_url, ai_provider="openai_compatible",
+                             ai_model="openai/gpt-4o-mini", ai_api_key=API_KEY)
+    with TestClient(create_app(settings)) as client:
+        res = client.post("/api/ai/test", json={"provider": "openai_compatible", "ai_proxy": "http://127.0.0.1:9"}).json()
+    assert res["ok"] is True, res
+    assert res["detail"].get("chat_ok") is True

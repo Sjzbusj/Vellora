@@ -89,7 +89,7 @@ def reason_text(reason: Any) -> str:
     if isinstance(reason, ConnectionResetError):
         return "连接被重置，可能是网络限制或代理问题"
     if isinstance(reason, ssl.SSLError):
-        return "TLS/SSL 握手失败，请检查网络代理或系统时间"
+        return "TLS/SSL 握手失败（可能是网络受限、代理或系统时间问题）"
     if isinstance(reason, (TimeoutError, socket.timeout)):
         return "连接超时"
     text = str(reason or "").strip()
@@ -113,11 +113,87 @@ def _per_million(value: Any) -> str:
     return text
 
 
+def build_proxy_opener(proxy: str = "") -> urllib.request.OpenerDirector:
+    """构建 opener：proxy 非空时走指定 HTTP(S) 代理；为空时沿用系统/环境变量代理。"""
+    text = (proxy or "").strip()
+    if text:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({"http": text, "https": text}))
+    return urllib.request.build_opener()
+
+
+def open_url(
+    request: urllib.request.Request,
+    *,
+    timeout: float,
+    proxy: str = "",
+    attempts: int = 2,
+    max_bytes: int = 4 * 1024 * 1024,
+) -> bytes:
+    """发送请求并返回响应体。
+
+    - 网络 / TLS / 超时类错误自动重试（默认 2 次）；HTTP 状态错误直接抛出，由调用方翻译成中文原因；
+    - 填写了代理但代理连不上时自动回退直连，避免本机代理软件没启动时整条链路不可用。
+    """
+    text = (proxy or "").strip()
+    if text:
+        plan: list[tuple[urllib.request.OpenerDirector, int]] = [
+            (build_proxy_opener(text), max(1, attempts)),
+            (urllib.request.build_opener(urllib.request.ProxyHandler({})), max(1, attempts)),
+        ]
+    else:
+        plan = [(build_proxy_opener(""), max(1, attempts))]
+    last_exc: BaseException | None = None
+    for opener, tries in plan:
+        for attempt in range(tries):
+            try:
+                with opener.open(request, timeout=timeout) as response:
+                    return response.read(max_bytes + 1)
+            except urllib.error.HTTPError:
+                raise
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_exc = exc
+                if attempt + 1 < tries:
+                    time.sleep(0.45)
+    if last_exc is not None:
+        raise last_exc
+    raise ProviderError("网络请求失败：未知错误")
+
+
+def network_error_text(url: str, exc: BaseException, proxy: str = "") -> str:
+    """把网络 / TLS / 超时异常翻译成可操作的中文提示（附带代理或重试建议）。"""
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+    else:
+        reason = exc
+    detail = "连接超时" if isinstance(reason, (TimeoutError, socket.timeout)) else reason_text(reason)
+    if (proxy or "").strip():
+        tail = f" 已尝试代理 {proxy.strip()} 与直连均失败，请确认代理程序正在运行、端口是否正确。"
+    else:
+        tail = " 如直连不稳定，可在「AI 设置 → 网络代理」填写本机代理（例如 Clash 的 http://127.0.0.1:7897）后重试。"
+    return f"无法连接模型接口（{url}）：{detail}。{tail}"
+
+
+COMMON_PROXY_PORTS = (7897, 7890, 10809, 10808, 2080, 1080, 8118, 33210)
+
+
+def detect_local_proxies(host: str = "127.0.0.1") -> list[str]:
+    """探测本机常见代理端口（Clash / Clash Verge / v2rayN / 通用 HTTP 代理），仅检查端口是否能连上。"""
+    found: list[str] = []
+    for port in COMMON_PROXY_PORTS:
+        try:
+            with socket.create_connection((host, port), timeout=0.3):
+                found.append(f"http://{host}:{port}")
+        except OSError:
+            continue
+    return found
+
+
 def fetch_remote_models(
     base_url: str,
     api_key: str = "",
     *,
     timeout: float = MODELS_TIMEOUT_SECONDS,
+    proxy: str = "",
 ) -> list[dict[str, Any]]:
     """请求 `{base_url}/models` 并归一化模型列表（OpenAI 兼容格式，兼容 OpenRouter 附加字段）。"""
     base = (base_url or "").strip().rstrip("/")
@@ -130,8 +206,7 @@ def fetch_remote_models(
     url = base + "/models"
     request = urllib.request.Request(url, headers=_auth_headers(base, api_key or ""), method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read(MAX_MODELS_BYTES + 1)
+        raw = open_url(request, timeout=timeout, proxy=proxy, max_bytes=MAX_MODELS_BYTES)
     except urllib.error.HTTPError as exc:
         detail = http_error_detail(exc)
         code = exc.code
@@ -140,10 +215,8 @@ def fetch_remote_models(
         else:
             message = http_error_message(code, detail)
         raise ProviderError(message, details={"status": code}) from exc
-    except urllib.error.URLError as exc:
-        raise ProviderError(f"无法连接模型接口（{url}）：{reason_text(exc.reason)}。请检查网络、代理或接口地址。") from exc
-    except (TimeoutError, socket.timeout) as exc:
-        raise ProviderError(f"连接模型接口超时（{timeout:g}s）：{url}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise ProviderError(network_error_text(url, exc, proxy)) from exc
     if len(raw) > MAX_MODELS_BYTES:
         raise ProviderError("模型列表响应过大，已中止读取")
     try:
@@ -186,6 +259,7 @@ def probe_chat(
     model: str,
     *,
     timeout: float = 30.0,
+    proxy: str = "",
 ) -> dict[str, Any]:
     """用极小请求（最多 16 个输出 token）验证「模型真的可用」，能发现地区限制、无权限、模型下线等问题。"""
     base = (base_url or "").strip().rstrip("/")
@@ -202,15 +276,18 @@ def probe_chat(
     request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
     started = time.monotonic()
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read(2 * 1024 * 1024)
+        raw = open_url(request, timeout=timeout, proxy=proxy, max_bytes=2 * 1024 * 1024)
     except urllib.error.HTTPError as exc:
         detail = http_error_detail(exc)
-        raise ProviderError(http_error_message(exc.code, detail, what="模型对话接口")) from exc
-    except urllib.error.URLError as exc:
-        raise ProviderError(f"无法连接模型对话接口（{url}）：{reason_text(exc.reason)}。请检查网络、代理或接口地址。") from exc
-    except (TimeoutError, socket.timeout) as exc:
-        raise ProviderError(f"模型对话接口超时（{timeout:g}s）：{url}") from exc
+        message = http_error_message(exc.code, detail, what="模型对话接口")
+        if exc.code == 429 and str(model).strip().lower().endswith(":free"):
+            message += (
+                " 当前模型是 OpenRouter 免费模型（ID 以 :free 结尾），免费额度经常被限流；"
+                "建议改用低价付费模型（如 deepseek/deepseek-chat）或稍后重试。"
+            )
+        raise ProviderError(message) from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise ProviderError(network_error_text(url, exc, proxy)) from exc
     elapsed = int((time.monotonic() - started) * 1000)
     try:
         payload = json.loads(raw.decode("utf-8", errors="replace"))

@@ -85,6 +85,7 @@ class Settings:
     ai_base_url: str = ""
     ai_api_key: str = ""
     ai_timeout_seconds: float = 90.0
+    ai_proxy: str = ""
     opencode_command: str = "opencode"
     opencode_model: str = ""
     opencode_agent: str = ""
@@ -125,6 +126,7 @@ class Settings:
             ai_base_url=os.getenv("AI_BASE_URL", "").strip(),
             ai_api_key=os.getenv("AI_API_KEY", "").strip(),
             ai_timeout_seconds=_float_env("AI_TIMEOUT_SECONDS", 90.0),
+            ai_proxy=(os.getenv("AI_PROXY", "").strip() or os.getenv("VELLORA_AI_PROXY", "").strip()),
             opencode_command=os.getenv("OPENCODE_COMMAND", "opencode").strip() or "opencode",
             opencode_model=os.getenv("OPENCODE_MODEL", "").strip(),
             opencode_agent=os.getenv("OPENCODE_AGENT", "").strip(),

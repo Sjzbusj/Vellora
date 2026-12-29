@@ -8,7 +8,7 @@ Vellora 是面向**皮卡及北美重卡外部改装件**跨境电商的本地�
 - 数据全部保存在本机 `data/products.db`，金额一律使用 `Decimal` 计算
 - 默认使用离线 **Mock 报告引擎**，不联网即可完整体验；在页面左侧 **「AI 设置」** 可直接填入 **OpenAI 兼容接口**（DeepSeek / Kimi / 通义 / OpenAI 等）或使用本机 **OpenCode CLI**，保存即生效，也支持环境变量
 - **Windows 单文件 exe** + **应用内检查更新**（展示每个版本的更新说明，由你选择更新）；**手机端自适应 / PWA**，同一 Wi-Fi 下手机浏览器即可使用
-- 106 个自动化测试（利润精度、加权评分、一票否决、导入校验、AI 报告、AI 本机设置、AI 模型列表与连通性探测、应用内更新、REST API）+ 浏览器端到端验证 + 打包 exe 自更新实测
+- 112 个自动化测试（利润精度、加权评分、一票否决、导入校验、AI 报告、AI 本机设置、AI 模型列表与连通性探测、网络代理与失败回退、应用内更新、REST API）+ 浏览器端到端验证 + 打包 exe 自更新实测
 - 仓库：<https://github.com/Sjzbusj/Vellora>
 
 ![总览](docs/screenshots/dashboard.png)
@@ -44,7 +44,7 @@ Vellora 是面向**皮卡及北美重卡外部改装件**跨境电商的本地�
 | Excel / CSV 导入 | 中文表头 34 列模板（含下拉校验与“填写说明”）；先预览校验再确认写入；错误精确到 Excel 行号、字段与原因；文件内/库内 SKU 重复校验；CSV 支持 UTF-8 / GBK |
 | Excel 导出 | 导入模板、汇总评分表（26 列 + 规则说明页）、单产品评分卡（评分卡 + 利润测算两页）；Markdown 报告下载 |
 | 规则中心 | 页面直接查看权重、决策阈值、8 项门槛、利润口径与 AI 引擎配置状态；规则来自 `rules/selection_rules.json`，重启生效 |
-| AI 设置（本机） | 页面直接配置默认引擎、OpenAI 兼容接口（OpenRouter / DeepSeek / OpenAI / 通义预设，地址 / 模型 / API Key / 超时）与 OpenCode CLI（可自动检测本机路径）；**获取模型列表**（关键词筛选、显示每百万 tokens 价格、点选填入、自动预填推荐模型）与**测试连接**（校验 /models + 用当前模型做一次极小对话，提前发现 401/402/403 地区限制/404/429 等问题）；保存到本机 `ai_settings.json`（已 gitignore、0600），密钥只显示掩码、不回显不入日志；留空保留原密钥、可清除密钥或删除本机设置；保存即重建引擎、无需重启 |
+| AI 设置（本机） | 页面直接配置默认引擎、OpenAI 兼容接口（OpenRouter / DeepSeek / OpenAI / 通义预设，地址 / 模型 / API Key / 超时）与 OpenCode CLI（可自动检测本机路径）；**获取模型列表**（关键词筛选、显示每百万 tokens 价格、点选填入、自动预填推荐模型）与**测试连接**（校验 /models + 用当前模型做一次极小对话，提前发现 401/402/403 地区限制/404/429 等问题）；**网络代理**（可选，自动检测本机 Clash/v2ray 端口一键填入，代理不可达自动回退直连）与网络/TLS 失败自动重试；保存到本机 `ai_settings.json`（已 gitignore、0600），密钥只显示掩码、不回显不入日志；留空保留原密钥、可清除密钥或删除本机设置；保存即重建引擎、无需重启 |
 | 应用内更新 | 启动自动检查 + 侧边栏「检查更新」；弹窗对比当前版本与新版本，展示该版本更新说明（GitHub Release 正文），由用户选择「立即更新」「稍后提醒」或「暂不更新（跳过此版本）」；Windows 打包版带下载进度、校验后覆盖安装并自动重启（保留数据），源码模式给出「下载新版本」链接；失败/离线不影响其他功能 |
 | 打包与发布 | `scripts/build_exe.py` 一键构建单文件 `Vellora.exe`（PyInstaller；数据落用户目录，支持 `--lan` / `--port` / `--no-browser`）；GitHub Actions：`release.yml`（推送 `v*` 标签自动测试 + 构建 exe + SHA256SUMS + 以 CHANGELOG 段落为正文发布 Release）、`ci.yml`、`mobile.yml` |
 | 手机端（iPhone / Android） | 全站响应式 + PWA（`manifest.webmanifest`、`sw.js`、主屏幕图标、iOS 安全区）；`--lan` 局域网模式让同一 Wi-Fi 的手机直接访问并「添加到主屏幕」；`mobile/` 提供 Capacitor 壳工程与 Android / iOS 构建工作流 |
@@ -195,10 +195,11 @@ python -m venv .venv
 | OpenAI 兼容接口 | 填接口地址（支持 OpenRouter `https://openrouter.ai/api/v1`、DeepSeek、OpenAI、通义等，可用快捷预设一键填入）、模型名、API Key 与超时；实际请求 `{地址}/chat/completions` 与 `{地址}/models`。OpenRouter 的模型 ID 需带厂商前缀（如 `deepseek/deepseek-chat`、`openai/gpt-4o-mini`），部分模型有地区限制，点「测试连接」可提前发现 |
 | 获取模型列表 | 点「获取模型列表」向接口拉取可用模型（OpenRouter 约 460 个），可按关键词筛选、显示价格、点选填入；模型为空时会预填一个推荐模型，也可直接手动填写任意模型 ID |
 | 测试连接 | 不保存配置即可测试：先用 `/models` 验证地址与 Key，再用当前模型发送一次极小对话（最多 16 个输出 token）确认真能调用，返回耗时与上游提供方；错误给出中文原因（Key 无效、余额不足、地区受限、模型不存在、限流、超时等） |
+| 网络代理与重试 | 可选填写 HTTP 代理（如 `http://127.0.0.1:7897`，也支持环境变量 `AI_PROXY` / `VELLORA_AI_PROXY`）；页面自动探测本机常见代理端口并给出「使用 …」按钮；网络 / TLS / 超时类错误自动重试；填写的代理连不上时自动回退直连。OpenRouter 免费模型（`:free`）经常 429 限流：列表标注「免费（易限流）」，报错时建议换 `deepseek/deepseek-chat` 等低价付费模型 |
 | OpenCode CLI | 页面会自动探测本机已安装的 OpenCode 路径（如 `…\ai.opencode.desktop\opencode-cli.exe`），点「使用这个路径」再保存即可；不需要填 Key，使用本机 OpenCode 的登录状态 |
 | 校验 | 地址须为 http(s) 且含主机名、工作目录必须存在、Key 不能含空白字符、超时 5–900 秒；校验失败在表单顶部逐字段列出，且不会改动已有文件。默认引擎选为「OpenAI 兼容接口」但缺少地址 / 模型 / Key 时，页面会在保存前明确拦截（可先切回 Mock 保存其余字段）。打包版之前错误写入的 `_MEIxxxx` 临时工作目录会被自动识别并回落到用户数据目录，不再阻塞保存 |
 
-> 选模型前建议先点一次「测试连接」；生成报告若仍失败（例如模型被地区限制、输出无法解析为 JSON），会先写入一条 `status=failed` 报告再弹出错误原因；改配置（换模型 / 调大超时）后点失败报告上的「重试生成」即可，成功与失败记录都会保留。
+> 选模型前建议先点一次「测试连接」；生成报告若仍失败（例如模型被地区限制、免费模型被限流、输出无法解析为 JSON），会先写入一条 `status=failed` 报告再弹出错误原因；改配置（换模型 / 填代理 / 调大超时）后点失败报告上的「重试生成」即可，成功与失败记录都会保留。
 
 ### 方式一：OpenAI 兼容接口（环境变量）
 
@@ -280,6 +281,7 @@ set OPENCODE_WORKDIR=D:\path\to\project
 | `AI_PROVIDER` | `mock` | 默认引擎：`mock` / `openai_compatible` / `opencode`（页面设置优先于此值） |
 | `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` | 空 | OpenAI 兼容接口配置（也可在「AI 设置」页填写并保存到本机） |
 | `AI_TIMEOUT_SECONDS` | `90` | OpenAI 兼容接口超时 |
+| `AI_PROXY` / `VELLORA_AI_PROXY` | 空（沿用系统代理） | AI 接口使用的 HTTP(S) 代理（页面「AI 设置 → 网络代理」保存的值优先），如 `http://127.0.0.1:7897` |
 | `OPENCODE_COMMAND` | `opencode` | OpenCode 可执行文件或命令 |
 | `OPENCODE_MODEL` / `OPENCODE_AGENT` | 空 | 传给 `opencode run` 的可选参数 |
 | `OPENCODE_WORKDIR` | 项目根目录 | OpenCode 运行工作目录 |
@@ -316,7 +318,7 @@ set OPENCODE_WORKDIR=D:\path\to\project
 | `backend/tests/test_import_export.py` | 模板结构、预览不落库、错误行号/字段/原因、缺列拒绝、可选列省略、文件内与库内 SKU 重复、部分导入批次、CSV UTF-8/GBK、导出文件可被 openpyxl 复读 |
 | `backend/tests/test_ai_reports.py` | Mock 报告 9 章节、结构化字段、确定性字段覆盖 AI 篡改、上下文完整性、Provider 失败留痕与重试、密钥不泄露、JSON 提取、文本字段校验 |
 | `backend/tests/test_ai_settings.py` | 默认视图与掩码、保存写入、留空保留密钥、清除密钥、重置删除文件、环境变量回落优先级、损坏/非法配置忽略、语义与 Pydantic 校验、OpenCode 路径探测、引擎刷新保留自定义 Provider |
-| `backend/tests/test_ai_probe.py` | 模型列表归一化与价格换算、401/404/网络错误提示且不回显密钥、OpenRouter 请求头、OpenAI 兼容 Provider 正常 / 401 / 429 / 错误体 / 空响应、OpenCode 探测、`/api/ai/models` 与 `/api/ai/test`（含地区限制 403 拦截）、失效工作目录自动回落与仍拒绝手动无效路径 |
+| `backend/tests/test_ai_probe.py` | 模型列表归一化与价格换算、401/404/网络错误提示且不回显密钥、OpenRouter 请求头、OpenAI 兼容 Provider 正常 / 401 / 429 / 错误体 / 空响应、OpenCode 探测、`/api/ai/models` 与 `/api/ai/test`（含地区限制 403 拦截）、失效工作目录自动回落与仍拒绝手动无效路径、代理地址校验与规范化、代理不可达自动回退直连、免费模型 429 提示 |
 | `backend/tests/test_update.py` | 版本号解析与比较、更新检查（本地模拟 Release：可用 / 最新 / 404 / 403 / 草稿 / 非法 tag / 禁用 / 缓存与强制刷新；测试版本跟随 `VERSION` 自动递增）、exe 资产挑选、下载进度与完整性、源码模式与打包模式安装校验、版本变化复位、默认 urllib 抓取路径、代理 / Token 信息不回显、`/api/update/*` 与 `/api/system/info` 接口 |
 | `backend/tests/test_api.py` | 健康检查/元数据/规则/总览、产品全生命周期与快照累加、中文校验错误、409 冲突、筛选搜索分页、AI 报告接口、导入导出接口、PWA（manifest / sw / 图标）、OpenAPI |
 

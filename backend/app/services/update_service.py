@@ -147,11 +147,33 @@ class UpdateService:
         self._download_thread: threading.Thread | None = None
 
     # ---------- 网络请求（支持代理 / GitHub Token / 失败重试一次） ----------
-    def _build_opener(self) -> urllib.request.OpenerDirector:
-        proxy = (self.settings.update_proxy or "").strip()
+    def _proxy_text(self) -> str:
+        """更新专用代理：只读取 VELLORA_UPDATE_PROXY；不复用 AI 代理（共享出口可能触发 GitHub 限流）。"""
+        return (self.settings.update_proxy or "").strip()
+
+    def _build_openers(self) -> list[urllib.request.OpenerDirector]:
+        proxy = self._proxy_text()
         if proxy:
-            return urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-        return urllib.request.build_opener()
+            # 先代理，失败后自动回退直连（避免本机代理软件未启动时完全无法检查更新）
+            return [
+                urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy})),
+                urllib.request.build_opener(urllib.request.ProxyHandler({})),
+            ]
+        return [urllib.request.build_opener()]
+
+    def _build_opener(self) -> urllib.request.OpenerDirector:
+        return self._build_openers()[0]
+
+    def _open_with_fallback(self, request: urllib.request.Request, timeout: float):
+        last_exc: Exception | None = None
+        for opener in self._build_openers():
+            try:
+                return opener.open(request, timeout=timeout)
+            except urllib.error.HTTPError:
+                raise
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_exc = exc
+        raise last_exc or UpdateCheckError("无法连接更新服务器")
 
     def _auth_headers(self) -> dict[str, str]:
         token = (self.settings.github_token or "").strip()
@@ -166,28 +188,33 @@ class UpdateService:
 
     def _fetch_release(self, url: str) -> dict[str, Any]:
         request = urllib.request.Request(url, headers=self._auth_headers(), method="GET")
-        opener = self._build_opener()
         raw = b""
         last_exc: Exception | None = None
-        for attempt in range(2):
-            try:
-                with opener.open(request, timeout=10) as response:
-                    raw = response.read(MAX_RELEASE_BYTES)
-                break
-            except urllib.error.HTTPError as exc:
-                if 500 <= exc.code < 600 and attempt == 0:
+        succeeded = False
+        openers = self._build_openers()
+        for index, opener in enumerate(openers):
+            for attempt in range(2):
+                try:
+                    with opener.open(request, timeout=10) as response:
+                        raw = response.read(MAX_RELEASE_BYTES)
+                    succeeded = True
+                    break
+                except urllib.error.HTTPError as exc:
+                    if 500 <= exc.code < 600 and attempt == 0:
+                        last_exc = exc
+                        time.sleep(0.6)
+                        continue
+                    raise
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
                     last_exc = exc
-                    time.sleep(0.6)
-                    continue
-                raise
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                last_exc = exc
-                if attempt == 0:
-                    time.sleep(0.6)
-                    continue
-                raise
-        else:  # pragma: no cover - 循环内必然 break 或 raise
-            raise last_exc or UpdateCheckError("检查更新失败，请稍后重试")
+                    if attempt == 0:
+                        time.sleep(0.6)
+                        continue
+                    break
+            if succeeded:
+                break
+            if index == len(openers) - 1:
+                raise last_exc or UpdateCheckError("检查更新失败，请稍后重试")
         try:
             data = json.loads(raw.decode("utf-8", errors="replace"))
         except ValueError as exc:
@@ -247,7 +274,7 @@ class UpdateService:
             "mode": self.mode_label(),
             "platform": sys.platform,
             "updates_dir": str(self.update_dir),
-            "proxy_configured": bool((self.settings.update_proxy or "").strip()),
+            "proxy_configured": bool(self._proxy_text()),
             "token_configured": bool((self.settings.github_token or "").strip()),
             "last_check": last,
             "download": self.download_state(),
@@ -422,8 +449,7 @@ class UpdateService:
         last_report = 0.0
         authoritative_total = expected_total
         try:
-            opener = self._build_opener()
-            with opener.open(request, timeout=30) as response, open(tmp_path, "wb") as handle:
+            with self._open_with_fallback(request, 30) as response, open(tmp_path, "wb") as handle:
                 try:
                     content_length = int(response.headers.get("Content-Length") or 0)
                 except (TypeError, ValueError):

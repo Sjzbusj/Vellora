@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, Depends, status
 from ..ai.probe import fetch_remote_models, probe_chat, probe_opencode
 from ..container import Container
 from ..errors import DomainError, ValidationError
+from ..services.ai_settings_service import normalize_proxy, proxy_problem
 from ..schemas.ai import (
     AIReportOut,
     AIReportSummary,
@@ -31,9 +32,20 @@ def _settings_payload(container: Container) -> dict:
     # 始终按「当前生效配置」（已保存文件 + 环境变量）重建引擎，保证 GET 到的 provider 与
     # engines[].is_default 一致——即使 ai_settings.json 被外部修改或删除也不会出现错位。
     engines = container.ai_service.reload_providers()
+    # 更新检查复用同一份网络代理配置（VELLORA_UPDATE_PROXY 仍优先）
+    update_service = getattr(container, "update_service", None)
+    if update_service is not None:
+        update_service.settings = container.ai_service.settings
     view = container.ai_settings.public_view()
     view["engines"] = engines
     return view
+
+
+def _resolve_proxy(container: Container, override: str | None) -> str:
+    """请求里显式给出的代理优先（空串表示强制直连/系统代理）；未给出时用已生效配置。"""
+    if override is not None:
+        return normalize_proxy(override)
+    return container.ai_settings.effective().ai_proxy
 
 
 @router.get("/ai/providers", response_model=list[ProviderHealth])
@@ -73,7 +85,11 @@ def list_remote_models(
     base_url = ((payload.base_url if payload else "") or "").strip() or effective.ai_base_url
     # 页面刚输入的临时 Key 优先；留空则用已保存/环境变量里的密钥（不返回给前端）
     api_key = ((payload.api_key if payload else "") or "").strip() or effective.ai_api_key
-    models = fetch_remote_models(base_url, api_key)
+    proxy = _resolve_proxy(container, payload.ai_proxy if payload else None)
+    problem = proxy_problem(proxy)
+    if problem:
+        raise ValidationError(f"网络代理设置无效：{problem}")
+    models = fetch_remote_models(base_url, api_key, proxy=proxy)
     return {"base_url": base_url, "count": len(models), "models": models}
 
 
@@ -85,6 +101,10 @@ def test_ai_connection(
     """测试指定引擎是否真的可用：OpenAI 兼容接口会请求 /models；OpenCode 会执行 --version。不保存配置。"""
     effective = container.ai_settings.effective()
     provider = payload.provider
+    proxy = _resolve_proxy(container, payload.ai_proxy)
+    proxy_issue = proxy_problem(proxy)
+    if proxy_issue and provider in ("openai_compatible", "opencode"):
+        return {"ok": False, "provider": provider, "message": f"网络代理设置无效：{proxy_issue}", "detail": {"invalid_proxy": True}}
 
     if provider == "mock":
         return {"ok": True, "provider": "mock", "message": "Mock 离线报告无需联网与密钥，始终可用。", "latency_ms": 0, "model": "mock-selection-v1"}
@@ -100,7 +120,7 @@ def test_ai_connection(
             return {"ok": False, "provider": provider, "message": "缺少接口地址（AI_BASE_URL）：请先填写接口地址，例如 https://openrouter.ai/api/v1。", "model": model}
         started = time.monotonic()
         try:
-            models = fetch_remote_models(base_url, api_key, timeout=15.0)
+            models = fetch_remote_models(base_url, api_key, timeout=15.0, proxy=proxy)
         except DomainError as exc:
             return {"ok": False, "provider": provider, "message": exc.message, "model": model, "detail": {"error": exc.code}}
         elapsed = int((time.monotonic() - started) * 1000)
@@ -110,7 +130,7 @@ def test_ai_connection(
             if model in ids:
                 # 再做一次极小对话测试：确认该模型在当前 Key / 地区下真的可调用（能发现地区限制、无权限、模型下线）
                 try:
-                    chat = probe_chat(base_url, api_key, model)
+                    chat = probe_chat(base_url, api_key, model, proxy=proxy)
                 except DomainError as exc:
                     return {
                         "ok": False,

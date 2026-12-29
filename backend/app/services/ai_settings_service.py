@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from ..ai.probe import detect_local_proxies
 from ..config import Settings
 from ..errors import ValidationError
 from ..schemas.ai import AISettingsUpdate
@@ -30,6 +31,7 @@ _STRING_KEYS = (
     "ai_base_url",
     "ai_model",
     "ai_api_key",
+    "ai_proxy",
     "opencode_command",
     "opencode_model",
     "opencode_agent",
@@ -40,6 +42,33 @@ _NUMBER_KEYS = {
     "opencode_timeout_seconds": (5.0, 900.0),
 }
 _ALLOWED_KEYS = set(_STRING_KEYS) | set(_NUMBER_KEYS)
+
+
+def normalize_proxy(value: Any) -> str:
+    """规范化代理地址：允许省略协议（自动补 http://），空串保持为空。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "http://" + text
+    return text
+
+
+def proxy_problem(value: Any) -> str:
+    """校验代理地址（仅支持 http/https 代理，需要主机与端口）；合法返回空字符串。"""
+    text = normalize_proxy(value)
+    if not text:
+        return ""
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return "仅支持 http:// 或 https:// 代理（不支持 socks），例如 http://127.0.0.1:7897"
+    try:
+        port = parsed.port
+    except ValueError:
+        return "代理端口格式不正确，例如 http://127.0.0.1:7897"
+    if port is None:
+        return "代理地址需要包含端口，例如 http://127.0.0.1:7897"
+    return ""
 
 
 def mask_secret(value: str | None) -> str:
@@ -145,6 +174,13 @@ class AISettingsService:
             if candidate.is_dir():
                 workdir = candidate
 
+        base_proxy = normalize_proxy(base.ai_proxy)
+        if proxy_problem(base_proxy):
+            base_proxy = ""
+        proxy_value = normalize_proxy(raw.get("ai_proxy") or base_proxy)
+        if proxy_problem(proxy_value):
+            proxy_value = base_proxy
+
         return replace(
             base,
             ai_provider=provider,
@@ -152,6 +188,7 @@ class AISettingsService:
             ai_model=pick("ai_model", base.ai_model),
             ai_api_key=pick("ai_api_key", base.ai_api_key),
             ai_timeout_seconds=float(raw.get("ai_timeout_seconds", base.ai_timeout_seconds)),
+            ai_proxy=proxy_value,
             opencode_command=pick("opencode_command", base.opencode_command),
             opencode_model=pick("opencode_model", base.opencode_model),
             opencode_agent=pick("opencode_agent", base.opencode_agent),
@@ -173,6 +210,7 @@ class AISettingsService:
         return {
             "provider": effective.ai_provider,
             "provider_source": "settings" if raw.get("ai_provider") in PROVIDERS else "env",
+            "ai_proxy": effective.ai_proxy,
             "openai": {
                 "base_url": effective.ai_base_url,
                 "model": effective.ai_model,
@@ -190,7 +228,7 @@ class AISettingsService:
             },
             "settings_file": str(self.path),
             "settings_file_exists": self.path.exists(),
-            "detected": {"opencode_command": detect_opencode_command()},
+            "detected": {"opencode_command": detect_opencode_command(), "proxies": detect_local_proxies()},
             "env_defaults": {"provider": self.base.ai_provider},
             "note": "配置只保存在本机（已加入 .gitignore）；API Key 写入后只显示掩码，不会回显到页面或写入日志。",
         }
@@ -206,6 +244,9 @@ class AISettingsService:
         api_key = (payload.openai.api_key or "").strip()
         if api_key and any(ch.isspace() for ch in api_key):
             errors.append({"field": "openai.api_key", "message": "API Key 不能包含空白字符，请检查是否复制了多余内容"})
+        proxy_problem_text = proxy_problem(getattr(payload, "ai_proxy", ""))
+        if proxy_problem_text:
+            errors.append({"field": "ai_proxy", "message": proxy_problem_text})
 
         command = payload.opencode.command.strip()
         if any(ch in command for ch in ("\n", "\r")):
@@ -231,6 +272,7 @@ class AISettingsService:
         data["ai_provider"] = payload.provider
         data["ai_base_url"] = payload.openai.base_url.strip()
         data["ai_model"] = payload.openai.model.strip()
+        data["ai_proxy"] = normalize_proxy(getattr(payload, "ai_proxy", ""))
         data["ai_timeout_seconds"] = float(payload.openai.timeout_seconds)
         data["opencode_command"] = payload.opencode.command.strip()
         data["opencode_model"] = payload.opencode.model.strip()

@@ -192,6 +192,7 @@
 {
   "provider": "openai_compatible",
   "provider_source": "settings",
+  "ai_proxy": "http://127.0.0.1:7897",
   "openai": {
     "base_url": "https://api.deepseek.com/v1",
     "model": "deepseek-chat",
@@ -209,7 +210,7 @@
   },
   "settings_file": "D:\\your-path\\product-selector\\data\\ai_settings.json",
   "settings_file_exists": true,
-  "detected": { "opencode_command": "C:\\Users\\you\\AppData\\Local\\Programs\\ai.opencode.desktop\\opencode-cli.exe" },
+  "detected": { "opencode_command": "C:\\Users\\you\\AppData\\Local\\Programs\\ai.opencode.desktop\\opencode-cli.exe", "proxies": ["http://127.0.0.1:7897"] },
   "env_defaults": { "provider": "mock" },
   "note": "配置只保存在本机（已加入 .gitignore）；API Key 写入后只显示掩码…",
   "engines": [ /* 同 GET /api/ai/providers */ ]
@@ -219,6 +220,8 @@
 - `provider_source`：`settings`（来自本机设置文件）/ `env`（来自环境变量或默认 `mock`）
 - `openai.api_key_source`：`settings` / `env` / 空字符串（未配置）
 - `detected.opencode_command`：自动探测到的本机 OpenCode CLI 路径，未找到为空字符串
+- `ai_proxy`：当前生效的 AI 接口 HTTP(S) 代理（页面「网络代理」保存值 > 环境变量 `AI_PROXY` / `VELLORA_AI_PROXY` > 空）。空表示沿用系统 / 环境变量代理
+- `detected.proxies`：本机常见代理端口（7897 / 7890 / 10809 等）探测结果，供页面「一键填入」
 
 ### `PUT /api/ai/settings` → `200 AISettingsPublic`
 
@@ -252,6 +255,7 @@
 | `openai.base_url` | 非空时须为 `http://` 或 `https://` 且含主机名；空 = 回落到环境变量 |
 | `openai.timeout_seconds` / `opencode.timeout_seconds` | 5–900 |
 | `opencode.workdir` | 空 = 默认目录（源码运行为项目根目录，打包版为用户数据目录）；相对路径按项目根目录解析；必须已存在。读取时若已保存的旧路径失效（如旧版打包版写入的 `_MEIxxxx` 临时目录），会自动回落到默认目录并在返回中体现 |
+| `ai_proxy` | AI 接口 HTTP(S) 代理，可省略（默认空）。允许省略协议（`127.0.0.1:7897` 自动补 `http://`）；须为 http/https 且包含端口；不支持 socks |
 
 - 语义校验失败返回 `422`，`detail = "AI 设置校验失败"`，`errors` 为字段列表：`[{ "field": "openai.base_url", "message": "接口地址需以 http:// 或 https:// 开头…" }, { "field": "opencode.workdir", "message": "工作目录不存在或不是文件夹：…" }]`，且**不写文件**。
 - Pydantic 校验失败同样 422（如 `provider` 取值非法、超时越界、未知字段）。
@@ -267,10 +271,10 @@
 请求 OpenAI 兼容接口的 `GET {base_url}/models` 并归一化返回。不修改任何配置。请求体（可省略）：
 
 ```json
-{ "base_url": "https://openrouter.ai/api/v1", "api_key": "sk-or-v1-…" }
+{ "base_url": "https://openrouter.ai/api/v1", "api_key": "sk-or-v1-…", "ai_proxy": "http://127.0.0.1:7897" }
 ```
 
-- `base_url` / `api_key` 留空时分别回落到当前生效的配置（已保存或环境变量）；`api_key` 只用于本次请求，**不会写入文件、日志或响应**
+- `base_url` / `api_key` 留空时分别回落到当前生效的配置（已保存或环境变量）；`api_key` 只用于本次请求，**不会写入文件、日志或响应**；`ai_proxy` 省略（null）时用当前生效代理，传空串表示强制直连/系统代理；代理不可达时自动回退直连
 - 响应：`{ "base_url": "…", "count": 460, "models": [{ "id": "deepseek/deepseek-chat", "name": "DeepSeek V3", "context_length": 163840, "prompt_usd_per_m": "0.2574", "completion_usd_per_m": "1.03" }] }`（按 `id` 排序去重，最多 800 个；无价格字段时为空字符串，免费模型为 `"0"`）
 - 上游错误返回 `502 ai_provider_error`（`errors.status` 为上游 HTTP 状态码），消息为中文原因：「API Key 无效或已过期（HTTP 401）…」；404 提示该接口不支持 `/models`，可手动填写模型；网络错误提示无法连接及原因
 
@@ -279,14 +283,14 @@
 测试引擎是否真的可用（不保存配置）。请求体：
 
 ```json
-{ "provider": "openai_compatible", "openai": { "base_url": "", "model": "", "api_key": "", "clear_api_key": false, "timeout_seconds": 90 }, "opencode": null }
+{ "provider": "openai_compatible", "ai_proxy": "http://127.0.0.1:7897", "openai": { "base_url": "", "model": "", "api_key": "", "clear_api_key": false, "timeout_seconds": 90 }, "opencode": null }
 ```
 
-- `openai` / `opencode` 段可省略或留空，留空字段回落到当前生效配置；`provider` 取 `mock` / `openai_compatible` / `opencode`
+- `openai` / `opencode` 段可省略或留空，留空字段回落到当前生效配置；`provider` 取 `mock` / `openai_compatible` / `opencode`；`ai_proxy` 省略时用当前生效代理，空串表示强制直连/系统代理
 - `openai_compatible`：先请求 `/models` 校验地址与 Key（返回模型数量），若填写/保存了模型则再用该模型发送一次极小对话（`max_tokens=16`）确认可调用；模型不在列表、地区受限（403）、余额不足（402）、Key 无效（401）、限流（429）等都会返回 `ok=false` 与中文原因
 - `opencode`：解析可执行文件路径并执行 `--version` 校验
 - 响应：`{ "ok": true, "provider": "openai_compatible", "message": "连接成功：…", "latency_ms": 4912, "model": "deepseek/deepseek-chat", "models_count": 460, "detail": { "base_url": "…", "models_count": 460, "chat_ok": true, "chat_latency_ms": 1843, "upstream_provider": "StreamLake" } }`
-- 失败时仍返回 200，`ok=false`，`message` 给出可操作原因（如「模型连通性测试失败：没有访问权限（HTTP 403）：可能是 Key 被限制、地区受限或该模型未开放。详情：This model is not available in your region.」）；`detail.chat_ok=false` 表示接口与 Key 有效但该模型无法调用
+- 失败时仍返回 200，`ok=false`，`message` 给出可操作原因（如「模型连通性测试失败：没有访问权限（HTTP 403）：可能是 Key 被限制、地区受限或该模型未开放。详情：This model is not available in your region.」）；`detail.chat_ok=false` 表示接口与 Key 有效但该模型无法调用；模型 ID 以 `:free` 结尾且遇到 429 时，消息会提示免费模型易限流并建议换 `deepseek/deepseek-chat`
 - 响应中不包含完整 API Key
 
 ### `POST /api/products/{product_id}/reports` → `201 AIReportOut`

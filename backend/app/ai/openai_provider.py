@@ -14,7 +14,7 @@ from typing import Any
 from ..config import Settings
 from .base import AIProvider, AIProviderError, AIResult
 from .parsing import extract_json_object
-from .probe import http_error_detail, http_error_message, reason_text
+from .probe import http_error_detail, http_error_message, network_error_text, open_url
 from .prompting import SYSTEM_PROMPT, build_user_prompt
 
 OPENROUTER_REFERER = "https://github.com/Sjzbusj/Vellora"
@@ -77,28 +77,25 @@ class OpenAICompatibleProvider(AIProvider):
             headers=headers,
             method="POST",
         )
+        proxy = getattr(self.settings, "ai_proxy", "") or ""
         try:
-            with urllib.request.urlopen(request, timeout=self.settings.ai_timeout_seconds) as response:
-                raw_payload = response.read().decode("utf-8", errors="replace")
+            raw_payload = open_url(
+                request,
+                timeout=self.settings.ai_timeout_seconds,
+                proxy=proxy,
+                max_bytes=4 * 1024 * 1024,
+            ).decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             detail = http_error_detail(exc)
-            raise AIProviderError(http_error_message(exc.code, detail), code=f"http_{exc.code}") from exc
-        except urllib.error.URLError as exc:
-            reason = getattr(exc, "reason", exc)
-            if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason).lower():
-                raise AIProviderError(
-                    f"模型接口调用超时（{self.settings.ai_timeout_seconds:g}s），可在「AI 设置」中调大超时时间后重试",
-                    code="timeout",
-                ) from exc
-            raise AIProviderError(
-                f"无法连接模型接口（{base_url}）：{reason_text(reason)}。请检查网络、代理或接口地址。",
-                code="network_error",
-            ) from exc
-        except (TimeoutError, socket.timeout) as exc:
-            raise AIProviderError(
-                f"模型接口调用超时（{self.settings.ai_timeout_seconds:g}s），可在「AI 设置」中调大超时时间后重试",
-                code="timeout",
-            ) from exc
+            message = http_error_message(exc.code, detail)
+            if exc.code == 429 and self.settings.ai_model.strip().lower().endswith(":free"):
+                message += (
+                    " 当前模型是 OpenRouter 免费模型（ID 以 :free 结尾），免费额度经常被限流；"
+                    "建议改用低价付费模型（如 deepseek/deepseek-chat）或稍后重试。"
+                )
+            raise AIProviderError(message, code=f"http_{exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+            raise AIProviderError(network_error_text(base_url, exc, proxy), code="network_error") from exc
 
         try:
             payload = json.loads(raw_payload)

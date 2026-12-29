@@ -65,6 +65,7 @@ class AISettingsUpdate(BaseModel):
     provider: Literal["mock", "openai_compatible", "opencode"] = "mock"
     openai: AISettingsOpenAI = Field(default_factory=AISettingsOpenAI)
     opencode: AISettingsOpenCode = Field(default_factory=AISettingsOpenCode)
+    ai_proxy: str = Field(default="", max_length=500, description="网络代理（http/https），留空则沿用系统/环境变量代理")
 
 
 class AISettingsOpenAIView(BaseModel):
@@ -87,11 +88,12 @@ class AISettingsOpenCodeView(BaseModel):
 class AISettingsPublic(BaseModel):
     provider: str
     provider_source: str = "env"
+    ai_proxy: str = ""
     openai: AISettingsOpenAIView
     opencode: AISettingsOpenCodeView
     settings_file: str
     settings_file_exists: bool
-    detected: dict[str, str] = {}
+    detected: dict[str, Any] = {}
     env_defaults: dict[str, str] = {}
     note: str = ""
     engines: list[ProviderHealth] = []
@@ -106,11 +108,12 @@ class AIModelInfo(BaseModel):
 
 
 class AIModelsRequest(BaseModel):
-    """拉取远程模型列表；base_url / api_key 留空时使用当前生效配置（不上传/不回显已保存密钥）。"""
+    """拉取远程模型列表；base_url / api_key / ai_proxy 为 None 或留空时使用当前生效配置。"""
 
     model_config = ConfigDict(extra="forbid")
     base_url: str = Field(default="", max_length=500)
     api_key: str | None = Field(default=None, max_length=500)
+    ai_proxy: str | None = Field(default=None, max_length=500)
 
 
 class AIModelsResult(BaseModel):
@@ -126,6 +129,7 @@ class AITestRequest(BaseModel):
     provider: Literal["mock", "openai_compatible", "opencode"] = "mock"
     openai: AISettingsOpenAI | None = None
     opencode: AISettingsOpenCode | None = None
+    ai_proxy: str | None = Field(default=None, max_length=500)
 
 
 class AITestResult(BaseModel):

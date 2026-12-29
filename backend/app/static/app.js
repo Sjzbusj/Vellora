@@ -1972,6 +1972,12 @@
     const oc = data.opencode || {};
     const engines = data.engines || [];
     const detected = (data.detected && data.detected.opencode_command) || '';
+    const detectedProxies = (data.detected && Array.isArray(data.detected.proxies)) ? data.detected.proxies : [];
+    const proxyValue = data.ai_proxy || '';
+    const proxyChips = detectedProxies.map((url) => `<button type="button" class="preset-chip" data-action="fill-proxy" data-url="${esc(url)}">${icon('check', 12)}使用 ${esc(String(url).replace(/^https?:\/\//, ''))}</button>`).join('');
+    const proxyHint = detectedProxies.length
+      ? `检测到本机代理：${proxyChips}<br>直连模型接口不稳定 / TLS 握手失败时，建议点上面的按钮填入本机代理；留空 = 自动沿用系统或环境变量代理。更新检查仍走 VELLORA_UPDATE_PROXY 或直连。`
+      : '留空 = 自动沿用系统 / 环境变量代理；若直连模型接口报 TLS 握手失败或超时，填写本机 Clash / v2ray 等 HTTP 代理（例如 <code>http://127.0.0.1:7897</code>）。';
     const providerLabelOf = (name) => { const hit = engines.find((e) => e.name === name); return hit ? hit.label : (PROVIDER_FALLBACK_LABELS[name] || name); };
     const providerOptions = AI_PROVIDER_OPTIONS.map((p) => {
       const hit = engines.find((e) => e.name === p.code);
@@ -2018,6 +2024,7 @@
           <section class="form-section">
             <div class="form-section-head"><span class="sec-index">02</span><div><div class="sec-title">OpenAI 兼容接口</div><div class="sec-desc">适用于 OpenRouter、DeepSeek、Kimi、通义千问、OpenAI 等任意提供 <code>/chat/completions</code> 的服务。</div></div></div>
             <div class="form-grid cols-2">
+              <div class="field span-2"><label class="field-label" for="ai-proxy">网络代理（可选，用于 AI 接口）</label><input id="ai-proxy" name="ai_proxy" class="input" placeholder="例如 http://127.0.0.1:7897（留空 = 自动）" value="${esc(proxyValue)}" autocomplete="off" maxlength="500"><div class="field-hint" id="ai-proxy-hint" style="margin-top:6px">${proxyHint}</div></div>
               <div class="field"><label class="field-label" for="ai-base-url">接口地址（AI_BASE_URL）</label><input id="ai-base-url" name="base_url" class="input" type="url" placeholder="https://openrouter.ai/api/v1" value="${esc(o.base_url || '')}" autocomplete="off" maxlength="500">
                 <div class="preset-chips">${BASE_URL_PRESETS.map((x) => `<button type="button" class="preset-chip" data-action="fill-preset" data-url="${esc(x.url)}">${esc(x.label)}</button>`).join('')}</div>
                 <div class="field-hint">点上方快捷按钮可填入常用地址；实际请求 <code>{地址}/chat/completions</code> 与 <code>{地址}/models</code></div></div>
@@ -2070,6 +2077,8 @@
     const testBox = document.getElementById('ai-test-result');
     const keyInput = document.getElementById('ai-api-key');
     const baseUrlInput = document.getElementById('ai-base-url');
+    const proxyInput = document.getElementById('ai-proxy');
+    const proxyHintEl = document.getElementById('ai-proxy-hint');
     const modelInput = document.getElementById('ai-model');
     const modelHint = document.getElementById('ai-model-hint');
     const modelPicker = document.getElementById('ai-model-picker');
@@ -2100,6 +2109,7 @@
       timeout_seconds: Number((form.querySelector('[name="oc_timeout_seconds"]') || {}).value || 120) || 120
     });
     const hasSavedKey = () => !!o.api_key_set && !(clearBox && clearBox.checked);
+    const currentProxy = () => (proxyInput ? proxyInput.value.trim() : '');
 
     function refreshProviderHint() {
       if (!providerHintEl || !providerSelect) return;
@@ -2132,7 +2142,7 @@
       let price = '';
       if (m.prompt_usd_per_m !== '' && m.prompt_usd_per_m != null) {
         price = String(m.prompt_usd_per_m) === '0'
-          ? ' · 免费'
+          ? (/:free$/i.test(m.id) ? ' · 免费（易限流）' : ' · 免费')
           : ` · $${m.prompt_usd_per_m}/$${m.completion_usd_per_m || '?'} 每百万 tokens`;
       }
       return `${m.id}${price}`;
@@ -2162,7 +2172,7 @@
       if (url.includes('openai.com')) prefs.push('gpt-4o-mini', 'gpt-4.1-mini');
       if (url.includes('dashscope')) prefs.push('qwen-plus', 'qwen-turbo');
       for (const pid of prefs) if (ids.has(pid)) return pid;
-      const plain = list.find((m) => !/embed|tts|whisper|image|audio|moderation|guard/i.test(m.id));
+      const plain = list.find((m) => !/embed|tts|whisper|image|audio|moderation|guard/i.test(m.id) && !(url.includes('openrouter') && /:free$/i.test(m.id)));
       return plain ? plain.id : (list[0] ? list[0].id : '');
     }
     function showModelHint(html, isError) {
@@ -2181,7 +2191,7 @@
       modelFetchBtn.disabled = true;
       modelFetchBtn.innerHTML = '<span class="spinner"></span>获取中…';
       try {
-        const res = await api('/api/ai/models', { method: 'POST', body: { base_url: base, api_key: currentOpenAI().api_key } });
+        const res = await api('/api/ai/models', { method: 'POST', body: { base_url: base, api_key: currentOpenAI().api_key, ai_proxy: currentProxy() } });
         if (!stillHere()) return;
         fetchedModels = res.models || [];
         if (modelDatalist) modelDatalist.innerHTML = fetchedModels.slice(0, 200).map((m) => `<option value="${esc(m.id)}"></option>`).join('');
@@ -2223,7 +2233,7 @@
       testBtn.innerHTML = '<span class="spinner"></span>测试中…';
       testBox.hidden = true;
       try {
-        const res = await api('/api/ai/test', { method: 'POST', body: { provider: providerSelect ? providerSelect.value : 'mock', openai: currentOpenAI(), opencode: currentOpenCode() } });
+        const res = await api('/api/ai/test', { method: 'POST', body: { provider: providerSelect ? providerSelect.value : 'mock', openai: currentOpenAI(), opencode: currentOpenCode(), ai_proxy: currentProxy() } });
         if (!stillHere()) return;
         const ms = res.latency_ms ? ` · 耗时 ${res.latency_ms} ms` : '';
         showTestResult(res.ok,
@@ -2252,7 +2262,7 @@
       });
     }
     if (providerSelect) providerSelect.addEventListener('change', () => { errorBox.hidden = true; refreshProviderHint(); });
-    [baseUrlInput, modelInput, keyInput].forEach((el) => { if (el) el.addEventListener('input', refreshProviderHint); });
+    [baseUrlInput, modelInput, keyInput, proxyInput].forEach((el) => { if (el) el.addEventListener('input', refreshProviderHint); });
     if (modelFetchBtn) modelFetchBtn.addEventListener('click', () => loadModels(false));
     if (modelFilter) modelFilter.addEventListener('input', () => renderModelOptions(modelFilter.value));
     if (modelSelect) modelSelect.addEventListener('change', () => {
@@ -2278,7 +2288,8 @@
       const payload = {
         provider: providerSelect ? providerSelect.value : 'mock',
         openai: currentOpenAI(),
-        opencode: currentOpenCode()
+        opencode: currentOpenCode(),
+        ai_proxy: currentProxy()
       };
       const clientErrors = [];
       if (payload.provider === 'openai_compatible') {
@@ -2309,6 +2320,14 @@
     });
 
     view.onclick = (e) => {
+      const proxyBtn = e.target.closest('[data-action="fill-proxy"]');
+      if (proxyBtn && proxyInput) {
+        proxyInput.value = proxyBtn.dataset.url || '';
+        proxyInput.focus();
+        toast(`已填入本机代理 ${proxyInput.value}，点「测试连接」验证，确认无误后「保存并生效」`, 'info', 4200);
+        refreshProviderHint();
+        return;
+      }
       const preset = e.target.closest('[data-action="fill-preset"]');
       if (preset && baseUrlInput) {
         baseUrlInput.value = preset.dataset.url || '';

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 APP_NAME = "Vellora"
 APP_TAGLINE = "跨境选品工作台"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 
 GITHUB_REPO = "Sjzbusj/Vellora"
 GITHUB_URL = f"https://github.com/{GITHUB_REPO}"

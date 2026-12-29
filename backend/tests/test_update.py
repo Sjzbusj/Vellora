@@ -36,16 +36,6 @@ NEXT_TAG = f"v{NEXT_VERSION}"
 NEXT_ASSET = f"Vellora-{NEXT_VERSION}-win-x64.exe"
 
 
-def _next_version(version: str) -> str:
-    major, minor, patch = version.split(".")
-    return f"{major}.{minor}.{int(patch) + 1}"
-
-
-NEXT_VERSION = _next_version(VERSION)          # 相对当前 VERSION 的下一个补丁版本（如 1.0.1 → 1.0.2）
-NEXT_TAG = f"v{NEXT_VERSION}"
-NEXT_ASSET = f"Vellora-{NEXT_VERSION}-win-x64.exe"
-
-
 # ---------- 本地模拟更新源（/release.json + /asset.exe） ----------
 
 class MockReleaseServer:
@@ -369,7 +359,7 @@ def test_download_rejects_non_loopback_http_and_missing_asset(release_server: Mo
         service.start_download()
     assert "下载地址不合法" in exc.value.message
 
-    release_server.release = release_server.release_payload("v1.0.2", asset_name=None)
+    release_server.release = release_server.release_payload(asset_name=None)
     assert service.check(force=True)["status"] == "update_available"
     assert service._last_result["latest"]["asset"] is None
     with pytest.raises(ValidationError) as exc:
@@ -627,3 +617,18 @@ def test_default_fetcher_reaches_a_local_release_server(release_server: MockRele
     assert result["status"] == "update_available", result
     assert result["latest"]["version"] == NEXT_VERSION
     assert any(hit == "/release.json" for hit in release_server.hits)
+
+def test_update_proxy_falls_back_to_direct_when_unreachable(release_server: MockReleaseServer, tmp_path: Path):
+    """显式设置了 VELLORA_UPDATE_PROXY 但代理不可达时，自动回退直连；AI 代理不会被自动用于更新检查。"""
+    release_server.release = release_server.release_payload()
+    settings = make_settings(tmp_path, update_check_url=f"{release_server.base_url}/release.json",
+                             update_dir=tmp_path / "updates", update_proxy="http://127.0.0.1:9")
+    service = UpdateService(settings, version="1.0.0")
+    assert service.info()["proxy_configured"] is True
+    result = service.check()
+    assert result["status"] == "update_available", result
+    assert result["latest"]["version"] == NEXT_VERSION
+
+    # 只设置 AI 代理时，更新服务仍视为未配置代理（避免共享代理出口的 GitHub 限流）
+    ai_only = make_settings(tmp_path, update_dir=tmp_path / "updates", update_proxy="", ai_proxy="http://127.0.0.1:7897")
+    assert UpdateService(ai_only, version="1.0.0", fetcher=lambda url: {}).info()["proxy_configured"] is False
